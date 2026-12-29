@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { allNodes, buildOutline, findNodeAtOffset, type OutlineNode } from '../outline/outline';
 import {
   addChild,
+  addParent,
   addSibling,
   applyEdit,
+  chain,
+  copyNodes,
   deleteNode,
   minimalEdit,
   moveNode,
+  pasteNodes,
   renameNode,
   type DropTarget,
   type TreeOpResult,
@@ -119,6 +123,46 @@ describe('addChild / addSibling', () => {
 
   it('has no siblings for the root', () => {
     expect(addSibling('# R\n', outline('# R\n'), 'root', 'x')).toBeNull();
+  });
+});
+
+// --- keyboard editing as in XMind (PRD M-5) ----------------------------------------------
+
+describe('addParent / pasteNodes / chain', () => {
+  it('puts a node under a new parent in its place, one level deeper', () => {
+    const md = '# R\n\n## A\n\nbody\n\n### A1\n\n## B\n';
+    expect(check(md, addParent(md, outline(md), idOf(md, 'A'), 'P'))).toBe(
+      '# R\n\n## P\n\n### A\n\nbody\n\n#### A1\n\n## B\n',
+    );
+    const list = '- a\n  - a1\n- b\n';
+    expect(check(list, addParent(list, outline(list), idOf(list, 'a'), 'P'))).toBe('- P\n  - a\n    - a1\n- b\n');
+  });
+
+  it('pastes plain lines as nodes, nested by their indentation', () => {
+    const md = '# R\n- a\n';
+    expect(check(md, pasteNodes(md, outline(md), idOf(md, 'a'), 'one\r\n\ttwo\r\nthree'))).toBe(
+      '# R\n- a\n  - one\n    - two\n  - three\n',
+    );
+  });
+
+  it('loses no text when the clipboard mixes a paragraph and a list', () => {
+    const md = '# R\n- a\n';
+    const text = check(md, pasteNodes(md, outline(md), idOf(md, 'a'), 'intro\n- x\n- y'));
+    expect(shape(outline(text))).toEqual({ R: [{ a: ['intro', 'x', 'y'] }] });
+  });
+
+  it('copies nodes without repeating the ones inside them', () => {
+    const md = '# R\n- a\n  - a1\n- b\n';
+    expect(copyNodes(md, outline(md), [idOf(md, 'a1'), idOf(md, 'a'), idOf(md, 'b')])).toBe('- a\n  - a1\n- b');
+  });
+
+  it('renames and adds a child as one edit', () => {
+    const md = '# R\n- a\n';
+    const r = chain(md, outline(md), renameNode(md, outline(md), idOf(md, 'a'), 'A!'), (t, o) =>
+      addChild(t, o, 'root/0', 'x'),
+    );
+    expect(check(md, r)).toBe('# R\n- A!\n  - x\n');
+    expect(findNodeAtOffset(outline(r!.text), r!.focus).title).toBe('x');
   });
 });
 

@@ -14,7 +14,7 @@
  * - Next to a heading → a heading at that heading's level.
  */
 import { styleComment, type NodeStyle } from '../outline/nodeStyle';
-import { allNodes, type OutlineNode, type Range } from '../outline/outline';
+import { allNodes, buildOutline, type OutlineNode, type Range } from '../outline/outline';
 
 export interface TextEdit {
   from: number;
@@ -101,12 +101,104 @@ export function addChild(text: string, root: OutlineNode, parentId: string, titl
   return insertNew(text, placement, sanitizeTitle(title), true);
 }
 
-/** Adds a new sibling right after a node (XMind Enter). The root has no siblings. */
-export function addSibling(text: string, root: OutlineNode, id: string, title: string): TreeOpResult | null {
+/** Adds a new sibling right after (XMind Enter) or before (Shift+Enter) a node. The root has no siblings. */
+export function addSibling(
+  text: string,
+  root: OutlineNode,
+  id: string,
+  title: string,
+  side: 'before' | 'after' = 'after',
+): TreeOpResult | null {
   const node = findById(root, id);
   if (!node || node.kind === 'root') return null;
-  const placement = placeNextTo(text, node, 'after');
-  return insertNew(text, placement, sanitizeTitle(title), true);
+  return insertNew(text, placeNextTo(text, node, side), sanitizeTitle(title), side === 'after');
+}
+
+/** Puts a new node in a node's place, with that node as its only child (XMind Ctrl+Enter). */
+export function addParent(text: string, root: OutlineNode, id: string, title: string): TreeOpResult | null {
+  const node = findById(root, id);
+  if (!node || node.kind === 'root') return null;
+  const label = sanitizeTitle(title);
+  const [s, e] = blockRange(text, node);
+  if (node.kind === 'listItem') {
+    const { indent, marker } = listInfo(text, node);
+    const child = reindentListItem(text, node, indent + marker.length + 1, bulletLike(marker));
+    const block = `${' '.repeat(indent)}${marker} ${label}\n${child}`;
+    const tail = text.slice(s, e).endsWith('\n') ? '\n' : '';
+    return finish(text, splice(text, s, e, block + tail), s + indent);
+  }
+  const gap = usesBlankLinesAroundHeadings(text) ? '\n\n' : '\n';
+  const block = '#'.repeat(node.depth) + ' ' + label + gap + asHeading(text, node, node.depth + 1);
+  // Keep the blank lines that ended the section.
+  const tail = /\s*$/.exec(text.slice(s, e))![0];
+  return finish(text, splice(text, s, e, block + tail), s);
+}
+
+/** Moves a node one place up or down among its siblings (XMind Alt+↑ / Alt+↓). */
+export function shiftNode(text: string, root: OutlineNode, id: string, by: -1 | 1): TreeOpResult | null {
+  const parent = findParent(root, id);
+  if (!parent) return null;
+  const other = parent.children[parent.children.findIndex((c) => c.id === id) + by];
+  return other ? moveNode(text, root, id, { kind: by < 0 ? 'before' : 'after', targetId: other.id }) : null;
+}
+
+/** Adds a copy of a node, with everything under it, right after it (XMind Ctrl+D). */
+export function duplicateNode(text: string, root: OutlineNode, id: string): TreeOpResult | null {
+  const node = findById(root, id);
+  if (!node || node.kind === 'root') return null;
+  return insertCopy(text, placeNextTo(text, node, 'after'), text, node);
+}
+
+/** Markdown of nodes with everything under them, for the clipboard. Nodes inside another listed node are not repeated. */
+export function copyNodes(text: string, root: OutlineNode, ids: string[]): string {
+  return topmost(root, ids)
+    .map((n) => {
+      if (n.kind === 'listItem') return reindentListItem(text, n, 0, listInfo(text, n).marker);
+      return text.slice(n.sectionRange[0], n.sectionRange[1]).trim();
+    })
+    .reduce((out, block, i, all) => {
+      if (i === 0) return block;
+      const lists = LIST_LINE.test(all[i - 1]) && LIST_LINE.test(block);
+      return out + (lists ? '\n' : '\n\n') + block;
+    }, '');
+}
+
+/**
+ * Adds clipboard text as children of a node: markdown headings and lists keep their
+ * structure, any other text becomes one node per line (leading tabs or spaces nest).
+ */
+export function pasteNodes(text: string, root: OutlineNode, parentId: string, clip: string): TreeOpResult | null {
+  if (!findById(root, parentId) || !clip.trim()) return null;
+  let source = clip.replace(/\r\n?/g, '\n');
+  let tree = buildOutline(source, '');
+  // Text above the first heading or list would be lost: read every line as a node instead.
+  if (tree.depth === 0 && (tree.bodyRanges.length > 0 || !tree.children.length)) {
+    source = linesToList(source);
+    tree = buildOutline(source, '');
+  }
+  let next = text;
+  let focus = -1;
+  for (const node of tree.depth === 0 ? tree.children : [tree]) {
+    // Added as the last child each time, so the parent's index path stays the same.
+    const parent = findById(next === text ? root : buildOutline(next, root.title), parentId);
+    if (!parent) return null;
+    const result = insertCopy(next, placeAsChild(next, parent, node.kind === 'listItem'), source, node);
+    next = result.text;
+    if (focus < 0) focus = result.focus;
+  }
+  return focus < 0 ? null : finish(text, next, focus);
+}
+
+/** Two operations as one edit (one undo step): `second` gets the text and outline `first` leaves. */
+export function chain(
+  text: string,
+  root: OutlineNode,
+  first: TreeOpResult | null,
+  second: (text: string, root: OutlineNode) => TreeOpResult | null,
+): TreeOpResult | null {
+  if (!first) return second(text, root);
+  const result = second(first.text, buildOutline(first.text, root.title));
+  return result ? finish(text, result.text, result.focus) : first;
 }
 
 /** Removes a node with its body and all descendants. The root cannot be deleted. */
@@ -369,6 +461,35 @@ function insertNew(text: string, placement: Placement, label: string, bumpOrdere
   return finish(text, next.text, next.pos + leadingSpaces(block));
 }
 
+/** Inserts a copy of `node` (read from `source`) with everything under it. */
+function insertCopy(text: string, placement: Placement, source: string, node: OutlineNode): TreeOpResult {
+  const block = serialize(source, node, placement);
+  const next = insertBlock(
+    text.slice(0, placement.at),
+    block,
+    text.slice(placement.at),
+    placement.as.kind,
+    usesBlankLinesAroundHeadings(text),
+  );
+  return finish(text, next.text, next.pos + leadingSpaces(block));
+}
+
+/** Plain lines as a nested list: indentation gives the level, list and heading marks are dropped. */
+function linesToList(source: string): string {
+  const open: number[] = [];
+  return source
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) => {
+      const width = /^\s*/.exec(line)![0].replace(/\t/g, '    ').length;
+      while (open.length && open[open.length - 1] >= width) open.pop();
+      open.push(width);
+      const label = line.trim().replace(/^(?:[-*+•]|\d{1,9}[.)]|#{1,6})\s+/, '');
+      return '  '.repeat(open.length - 1) + '- ' + sanitizeTitle(label);
+    })
+    .join('\n');
+}
+
 /**
  * Puts `block` between `left` and `right`.
  * Headings get a blank line on both sides; list lines join the surrounding list directly.
@@ -525,6 +646,13 @@ function findById(root: OutlineNode, id: string): OutlineNode | undefined {
 
 function findParent(root: OutlineNode, id: string): OutlineNode | undefined {
   return allNodes(root).find((n) => n.children.some((c) => c.id === id));
+}
+
+/** The listed nodes in document order, without those inside another listed one. */
+function topmost(root: OutlineNode, ids: string[]): OutlineNode[] {
+  const wanted = new Set(ids);
+  const walk = (n: OutlineNode): OutlineNode[] => (wanted.has(n.id) ? [n] : n.children.flatMap(walk));
+  return walk(root);
 }
 
 function isDescendant(ancestor: OutlineNode, node: OutlineNode): boolean {

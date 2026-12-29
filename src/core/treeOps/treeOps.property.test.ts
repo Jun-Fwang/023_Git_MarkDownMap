@@ -9,7 +9,20 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { allNodes, buildOutline, type OutlineNode } from '../outline/outline';
-import { addChild, addSibling, applyEdit, deleteNode, moveNode, renameNode, type DropTarget } from './treeOps';
+import {
+  addChild,
+  addParent,
+  addSibling,
+  applyEdit,
+  copyNodes,
+  deleteNode,
+  duplicateNode,
+  moveNode,
+  pasteNodes,
+  renameNode,
+  shiftNode,
+  type DropTarget,
+} from './treeOps';
 
 // --- random markdown documents ------------------------------------------------------------
 
@@ -213,6 +226,62 @@ describe('treeOps properties', () => {
         const after = outline(result!.text);
         expect(forest(after)).toEqual(expected);
         bodiesStayWithTheirNodes(result!.text);
+      }),
+      RUNS,
+    );
+  });
+
+  it('Shift+Enter, Ctrl+Enter, Alt+arrows and Ctrl+D match a plain tree', () => {
+    const opArb = fc.constantFrom('before', 'parent', 'up', 'down', 'duplicate');
+    fc.assert(
+      fc.property(docArb, fc.nat(), opArb, (md, a, op) => {
+        const tree = outline(md);
+        const nodes = allNodes(tree).filter((n) => n.kind !== 'root');
+        if (!nodes.length) return;
+        const node = nodes[a % nodes.length];
+        const expected = structuredClone(forest(tree));
+        const { list, index } = locate(expected, node.title)!;
+        let result;
+        if (op === 'before') {
+          result = addSibling(md, tree, node.id, 'NEW', 'before');
+          list.splice(index, 0, { title: 'NEW', children: [] });
+        } else if (op === 'parent') {
+          result = addParent(md, tree, node.id, 'NEW');
+          list[index] = { title: 'NEW', children: [list[index]] };
+        } else if (op === 'duplicate') {
+          result = duplicateNode(md, tree, node.id);
+          list.splice(index + 1, 0, structuredClone(list[index]));
+        } else {
+          const by = op === 'up' ? -1 : 1;
+          result = shiftNode(md, tree, node.id, by);
+          if (!list[index + by]) {
+            expect(result).toBeNull();
+            return;
+          }
+          [list[index], list[index + by]] = [list[index + by], list[index]];
+        }
+        expect(applyEdit(md, result!.edit)).toBe(result!.text);
+        expect(forest(outline(result!.text))).toEqual(expected);
+        bodiesStayWithTheirNodes(result!.text);
+      }),
+      RUNS,
+    );
+  });
+
+  it('copying a node and pasting it elsewhere adds the same subtree', () => {
+    fc.assert(
+      fc.property(docArb, fc.nat(), fc.nat(), (md, a, b) => {
+        const tree = outline(md);
+        const nodes = allNodes(tree);
+        const node = nodes[a % nodes.length];
+        const target = nodes[b % nodes.length];
+        if (node.kind === 'root') return;
+        const result = pasteNodes(md, tree, target.id, copyNodes(md, tree, [node.id]))!;
+        const expected = structuredClone(forest(tree));
+        childrenOf(expected, target).push(toPlain(node));
+        expect(applyEdit(md, result.edit)).toBe(result.text);
+        expect(forest(outline(result.text))).toEqual(expected);
+        bodiesStayWithTheirNodes(result.text);
       }),
       RUNS,
     );

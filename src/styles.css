@@ -1641,6 +1641,20 @@ kbd {
   box-shadow: 0 4px 12px rgb(0 0 0 / 0.2);
 }
 
+/* The name box between edits: focused but unseen, waiting for a letter. */
+.mindmap-key-catcher {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .mindmap-help {
   font-size: 12px;
   font-weight: 700;

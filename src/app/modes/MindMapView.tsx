@@ -1,4 +1,15 @@
-import { useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+} from 'react';
+import { flushSync } from 'react-dom';
 import MindMap, { type MindMapNodeInstance } from 'simple-mind-map';
 import Drag from 'simple-mind-map/src/plugins/Drag.js';
 import './svgFastTranslate';
@@ -7,11 +18,17 @@ import { buildOutline, findNodeAtOffset, hasPreview, sliceRange, type OutlineNod
 import { renderMarkdown } from '../../core/markdown/render';
 import {
   addChild,
+  addParent,
   addSibling,
+  chain,
+  copyNodes,
   deleteNode,
+  duplicateNode,
   moveNode,
+  pasteNodes,
   renameNode,
   setNodeStyle,
+  shiftNode,
   type TextEdit,
   type TreeOpResult,
 } from '../../core/treeOps/treeOps';
@@ -62,7 +79,7 @@ const readLayout = (): Layout => {
 const NEW_TOPIC = '새 주제';
 
 const SHORTCUTS =
-  '클릭: 선택 · 끌기: 옮기기 · 우클릭 드래그: 화면 이동 · 휠: 확대/축소 · Tab/Shift+Enter: 하위 주제 · Enter: 다음 주제 · F2/더블클릭: 이름 바꾸기 · 노드 우클릭 또는 🎨: 색/스타일 · Delete: 삭제 · 방향키: 이동 · Ctrl+Z: 실행 취소';
+  '클릭: 선택 · 끌기: 옮기기 · 우클릭 드래그: 화면 이동 · 휠: 확대/축소 · Tab: 하위 주제 · Enter/Shift+Enter: 아래/위에 주제 · Ctrl+Enter: 상위 주제 · 바로 글자 치기/F2/더블클릭: 이름 바꾸기 · Alt+↑↓: 순서 · Ctrl+C/X/V/D: 복사/잘라내기/붙여넣기/복제 · Ctrl+/: 접기 · 노드 우클릭 또는 🎨: 색/스타일 · Delete: 삭제 · 방향키: 이동 · Ctrl+Z: 실행 취소';
 
 /** The parts of the library's Drag plugin instance that MindMapView adjusts. */
 interface DragInternals {
@@ -125,6 +142,10 @@ function toMindMapData(node: OutlineNode, ctx: DataContext, branch = -1, level =
   };
 }
 
+/** A node's label as the user edits it: its markdown on one line. */
+const labelText = (text: string, node: OutlineNode) =>
+  node.labelRange ? text.slice(node.labelRange[0], node.labelRange[1]).replace(/\s*\n\s*/g, ' ') : '';
+
 /** Parent of an index-path id ("root/0/2" → "root/0"); null for the root. */
 const parentId = (id: string) => (id.includes('/') ? id.slice(0, id.lastIndexOf('/')) : null);
 
@@ -147,6 +168,8 @@ interface Card {
 interface Rename {
   id: string;
   initial: string;
+  /** Started by typing on the selected node: the input already holds the first letter. */
+  typed: boolean;
   left: number;
   top: number;
   width: number;
@@ -222,7 +245,7 @@ export function MindMapView({
   });
   const [wheelLog, setWheelLog] = useState<string[] | null>(null);
   const wheelLogOn = useRef(false);
-  const renameRef = useRef<RenameBoxHandle>(null);
+  const inputRef = useRef<NodeInputHandle>(null);
   const cardHandles = useRef(new Map<string, EditFlushHandle>());
   const shared = useRef(viewState);
   const collapsed = useRef(viewState.collapsed);
@@ -249,11 +272,31 @@ export function MindMapView({
    * top-left corner was on screen; the view is moved so it stays there (a resized panel
    * on a left branch would otherwise jump, as the layout keeps its right edge in place).
    */
-  const pending = useRef<{ id: string; rename: boolean; anchor?: { left: number; top: number } } | null>(null);
+  const pending = useRef<{
+    id: string;
+    rename: boolean;
+    anchor?: { left: number; top: number };
+  } | null>(null);
+  /**
+   * Redraws asked for, and the one the library last started. While they differ from what is
+   * on the canvas, the library has no selection: keys pressed then use `pending` instead,
+   * and letters wait in the hidden input, so fast typing loses nothing.
+   */
+  const asked = useRef(0);
+  const started = useRef(0);
+  const redrawing = useRef(false);
+  /** Text after an edit made here; node ids mean nothing until the view has it. */
+  const awaiting = useRef<string | null>(null);
+  const redraw = useCallback(() => {
+    if (!mapRef.current) return;
+    asked.current++;
+    redrawing.current = true;
+    mapRef.current.setData(currentData());
+  }, [currentData]);
 
   useImperativeHandle(handle, () => ({
     flush: () => {
-      renameRef.current?.commit();
+      inputRef.current?.commit();
       cardHandles.current.forEach((h) => h.flush());
       fullscreenHandle.current?.flush();
     },
@@ -299,9 +342,9 @@ export function MindMapView({
       if (panels.current.has(key)) panels.current.delete(key);
       else panels.current.add(key);
       pending.current = { id, rename: false };
-      mapRef.current?.setData(currentData());
+      redraw();
     },
-    [currentData],
+    [redraw],
   );
   /** Keeps the size a panel was dragged to (null: back to the default) and lays the map out again. */
   const resizePanel = useCallback(
@@ -312,9 +355,9 @@ export function MindMapView({
       else panelSizes.current.delete(key);
       const r = contentRect(mapRef.current?.renderer.findNodeByUid(id));
       pending.current = { id, rename: false, anchor: r ? { left: r.left, top: r.top } : undefined };
-      mapRef.current?.setData(currentData());
+      redraw();
     },
-    [currentData],
+    [redraw],
   );
   const togglePanelRef = useRef(togglePanel);
   const resizePanelRef = useRef(resizePanel);
@@ -325,6 +368,23 @@ export function MindMapView({
 
   // ----- selection, editing ---------------------------------------------------------------
 
+  /** In a split view only the side being worked in takes keys. */
+  const isFocusedPane = useCallback(() => {
+    const pane = canvasRef.current?.closest('.pane');
+    return !pane || pane.classList.contains('focused');
+  }, []);
+  /**
+   * Puts the keyboard on the hidden input, so a letter typed on a selected node starts its
+   * name box. Korean needs this: an input method only composes in the element that had the
+   * focus before the first key. Never taken from a text box the user is typing in.
+   */
+  const catchKeys = useCallback(() => {
+    const at = document.activeElement;
+    if (window.getSelection()?.isCollapsed === false) return; // text marked in a preview
+    if (!isFocusedPane() || fullscreenRef.current || isTextInput(at) || at?.closest('.mm-palette, [role="dialog"]')) return;
+    inputRef.current?.focus();
+  }, [isFocusedPane]);
+
   const selectNode = useCallback((id: string, ensureVisible: boolean) => {
     const map = mapRef.current;
     const node = map?.renderer.findNodeByUid(id);
@@ -332,6 +392,7 @@ export function MindMapView({
     map.renderer.clearActiveNodeList();
     map.renderer.addNodeToActiveList(node);
     map.renderer.emitNodeActiveEvent(node);
+    catchKeys();
     if (ensureVisible) {
       const r = node.group.node.getBoundingClientRect();
       const box = canvasRef.current!.getBoundingClientRect();
@@ -339,42 +400,69 @@ export function MindMapView({
         map.renderer.moveNodeToCenter(node, false);
       }
     }
-  }, []);
+  }, [catchKeys]);
 
   const startRename = useCallback(
-    (id: string) => {
+    (id: string, typed = false): boolean => {
       const { text, nodesById } = latest.current;
       const node = nodesById.get(id);
       // The virtual root is the file name, not text in the document.
-      if (!node || (node.kind === 'root' && node.depth === 0)) return;
+      if (!node || (node.kind === 'root' && node.depth === 0)) return false;
       const r = nodeRect(id);
-      if (!r) return;
-      const initial = node.labelRange
-        ? text.slice(node.labelRange[0], node.labelRange[1]).replace(/\s*\n\s*/g, ' ')
-        : '';
-      setRename({ id, initial, left: r.left, top: r.top, width: Math.max(r.width + 24, 180), height: r.height });
+      if (!r) return false;
+      const initial = labelText(text, node);
+      const box = { left: r.left, top: r.top, width: Math.max(r.width + 24, 180), height: r.height };
+      // At once: until the box is open, the next key would go to the map.
+      flushSync(() => setRename({ id, initial, typed, ...box }));
+      return true;
     },
     [nodeRect],
   );
 
   /** Applies a treeOps result to the document and remembers which node to select afterwards. */
   const apply = useCallback((result: TreeOpResult | null, thenRename = false) => {
-    if (!result) return;
-    const { fileName, onEdit } = latest.current;
+    const { text, fileName, onEdit } = latest.current;
+    if (!result || result.text === text) return;
     const next = buildOutline(result.text, fileName);
     pending.current = { id: findNodeAtOffset(next, result.focus).id, rename: thenRename };
+    awaiting.current = result.text;
+    asked.current++;
+    redrawing.current = true;
     onEdit(result.edit);
   }, []);
 
-  const finishRename = useCallback(
-    (value: string | null) => {
-      const current = rename;
-      setRename(null);
-      if (!current || value === null || value === current.initial) return;
-      const { text, outline } = latest.current;
-      apply(renameNode(text, outline, current.id, value));
+  /** Opens a folded node or a preview panel, so that a node added under it shows. */
+  const reveal = useCallback((id: string) => {
+    const key = latest.current.keys.get(id) ?? '';
+    if (collapsed.current.delete(key)) notifyCollapsed(shared.current, foldListener.current);
+    panels.current.delete(key);
+  }, []);
+
+  /** Saves a name; Tab goes on with a child, as one undo step. */
+  const commitName = useCallback(
+    (id: string, value: string, then?: RenameEnd) => {
+      const { text, outline, nodesById } = latest.current;
+      const node = nodesById.get(id);
+      if (!node) return;
+      const renamed = value === labelText(text, node) ? null : renameNode(text, outline, id, value);
+      if (then === 'child') {
+        reveal(id);
+        apply(chain(text, outline, renamed, (t, o) => addChild(t, o, id, NEW_TOPIC)), true);
+        return;
+      }
+      apply(renamed);
+      // Left by a click: the node that was clicked stays selected.
+      if (then === 'blur') pending.current = null;
     },
-    [rename, apply],
+    [apply, reveal],
+  );
+
+  const finishRename = useCallback(
+    (value: string | null, then?: RenameEnd) => {
+      setRename(null);
+      if (rename && value !== null) commitName(rename.id, value, then);
+    },
+    [rename, commitName],
   );
 
   /** Opens the style palette for a node at a canvas position, kept inside the canvas. */
@@ -435,12 +523,18 @@ export function MindMapView({
     // Headings folded or unfolded in a preview of the same document (PRD P-13).
     const onFoldElsewhere = () => {
       if (map?.renderer.isRendering) redrawAfterRender = true;
-      else map?.setData(currentData());
+      else redraw();
+    };
+    const onRenderStart = () => {
+      started.current = asked.current;
     };
     const onRenderEnd = () => {
+      if (started.current !== asked.current) return; // newer data is waiting to be drawn
+      redrawing.current = false;
+      awaiting.current = null;
       if (redrawAfterRender) {
         redrawAfterRender = false;
-        map?.setData(currentData());
+        redraw();
         return;
       }
       followView();
@@ -469,10 +563,13 @@ export function MindMapView({
         }
         // A resized panel stays put even if it now reaches past the window edge.
         selectNode(next.id, !next.anchor);
-        if (next.rename) startRename(next.id);
       } else if (selected.current && latest.current.nodesById.has(selected.current)) {
         selectNode(selected.current, false);
       }
+      // Letters typed meanwhile are the start of the name.
+      const id = next?.id ?? selected.current;
+      const typed = !!inputRef.current?.held();
+      if (id && (typed || next?.rename) && !startRename(id, typed)) inputRef.current?.clear();
     };
 
     // Created on the next tick: destroying an instance during its first async
@@ -540,11 +637,13 @@ export function MindMapView({
         },
       });
       map.on('node_active', (node) => {
+        if (!node && redrawing.current) return; // cleared by the redraw, not by the user
         const id = node ? String((node as MindMapNodeInstance).getData('uid')) : null;
         selected.current = id;
         setSelectedId(id);
         const n = id ? latest.current.nodesById.get(id) : undefined;
         if (n) latest.current.onAnchorChange(n.sectionRange[0]);
+        if (n) catchKeys();
       });
       map.on('node_dblclick', (node) => startRename(String((node as MindMapNodeInstance).getData('uid'))));
       // Right-click on a node: its style palette at the pointer (the library selects the node first).
@@ -568,13 +667,14 @@ export function MindMapView({
           // left both trees on the canvas (every node twice), so redraw once it is done.
           if (n.getData('expand') && panels.current.delete(key)) {
             if (map?.renderer.isRendering) redrawAfterRender = true;
-            else map?.setData(currentData());
+            else redraw();
           }
         }, 0);
       });
       foldListener.current = onFoldElsewhere;
       shared.current.listeners.add(onFoldElsewhere);
       map.on('view_data_change', followView);
+      map.on('node_tree_render_start', onRenderStart);
       map.on('node_tree_render_end', onRenderEnd);
       mapRef.current = map;
       window.addEventListener('resize', onResize);
@@ -588,7 +688,7 @@ export function MindMapView({
       map?.destroy();
       mapRef.current = null;
     };
-  }, [anchorOf, toggleCard, selectNode, startRename, apply, currentData, openPalette]);
+  }, [anchorOf, toggleCard, selectNode, startRename, apply, currentData, redraw, openPalette, catchKeys]);
 
   // The document changed (an edit here, in a card, or undo): redraw from the new outline.
   const firstOutline = useRef(true);
@@ -597,8 +697,8 @@ export function MindMapView({
       firstOutline.current = false;
       return;
     }
-    mapRef.current?.setData(currentData());
-  }, [outline, keys, currentData]);
+    redraw();
+  }, [outline, keys, redraw]);
 
   // App theme or mind-map theme switched while the map is open.
   const firstDark = useRef(true);
@@ -611,8 +711,8 @@ export function MindMapView({
     mapRef.current?.updateConfig({ hoverRectColor: mindMapAccent(dark) });
     mapRef.current?.setThemeConfig(mindMapThemeConfig(theme, dark));
     // Branch colors are node data: redraw with them.
-    mapRef.current?.setData(currentData());
-  }, [dark, theme, currentData]);
+    redraw();
+  }, [dark, theme, redraw]);
 
   // ----- node style palette (PRD M-10) -------------------------------------------------------
 
@@ -631,19 +731,73 @@ export function MindMapView({
 
   // ----- keyboard (XMind-style, PRD M-5) ----------------------------------------------------
 
+  /**
+   * The one selected node. The library announces a click selection (node_active) on a timer,
+   * so a key pressed right after the click would still see the old one: read the live list.
+   */
+  const selectedNode = useCallback(() => {
+    if (redrawing.current) {
+      if (awaiting.current !== null && awaiting.current !== latest.current.text) return null;
+      return pending.current?.id ?? selected.current;
+    }
+    const active = mapRef.current?.renderer.activeNodeList;
+    return active ? (active.length === 1 ? String(active[0].getData('uid')) : null) : selected.current;
+  }, []);
+
+  const toggleFold = useCallback(
+    (id: string) => {
+      const { nodesById, keys } = latest.current;
+      const key = keys.get(id);
+      if (key === undefined || !nodesById.get(id)?.children.length) return;
+      if (panels.current.has(key) || collapsed.current.has(key)) reveal(id);
+      else {
+        collapsed.current.add(key);
+        notifyCollapsed(shared.current, foldListener.current);
+      }
+      pending.current = { id, rename: false };
+      redraw();
+    },
+    [reveal, redraw],
+  );
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || isTextInput(e.target)) return;
+      if (e.isComposing || e.metaKey || isTextInput(e.target)) return;
       // A panel open over the window owns the keyboard (Esc closes it there).
-      if (fullscreenRef.current) return;
-      // The library announces a click selection (node_active) on a timer, so a key pressed
-      // right after the click would still see the old selection: read the live list first.
-      const active = mapRef.current?.renderer.activeNodeList;
-      const id = active ? (active.length === 1 ? String(active[0].getData('uid')) : null) : selected.current;
+      if (fullscreenRef.current || !isFocusedPane()) return;
+      const id = selectedNode();
       if (!id) return;
       const { text, outline, nodesById, keys } = latest.current;
       const node = nodesById.get(id);
       if (!node) return;
+      if (redrawing.current && (e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape')) {
+        // The name box of this node is about to open: the key ends the name already typed.
+        const name = inputRef.current?.held() ?? '';
+        const naming = !!pending.current?.rename;
+        if (name || (naming && e.key !== 'Tab')) {
+          e.preventDefault();
+          inputRef.current?.clear();
+          if (pending.current) pending.current.rename = false;
+          if (name && e.key !== 'Escape') commitName(id, name, e.key === 'Tab' ? 'child' : undefined);
+          return;
+        }
+      }
+      if (e.ctrlKey || e.altKey) {
+        let run: (() => void) | null = null;
+        if (e.ctrlKey && !e.altKey && !e.shiftKey) {
+          if (e.key === 'Enter') run = () => apply(addParent(text, outline, id, NEW_TOPIC), true);
+          else if (e.code === 'KeyD') run = () => apply(duplicateNode(text, outline, id));
+          else if (e.key === '/') run = () => toggleFold(id);
+        } else if (e.altKey && !e.ctrlKey && !e.shiftKey) {
+          if (e.key === 'ArrowUp') run = () => apply(shiftNode(text, outline, id, -1));
+          else if (e.key === 'ArrowDown') run = () => apply(shiftNode(text, outline, id, 1));
+        }
+        if (run) {
+          e.preventDefault();
+          run();
+        }
+        return;
+      }
       const arrows: Record<string, Direction> = {
         ArrowUp: 'up',
         ArrowDown: 'down',
@@ -660,36 +814,74 @@ export function MindMapView({
           notifyCollapsed(shared.current, foldListener.current);
           pending.current = { id: target, rename: false };
           panels.current.delete(key);
-          mapRef.current?.setData(currentData());
+          redraw();
         } else {
           selectNode(target, true);
         }
-      } else if (e.key === 'Tab' || (e.key === 'Enter' && e.shiftKey)) {
-        // Tab or Shift+Enter: new child.
+      } else if (e.key === 'Tab' && !e.shiftKey) {
         e.preventDefault();
-        // Show the new child: expand the node and turn a preview panel back into a node.
-        if (collapsed.current.delete(keys.get(id) ?? '')) notifyCollapsed(shared.current, foldListener.current);
-        panels.current.delete(keys.get(id) ?? '');
+        reveal(id);
         apply(addChild(text, outline, id, NEW_TOPIC), true);
       } else if (e.key === 'Enter') {
         e.preventDefault();
         apply(
-          node.kind === 'root' ? addChild(text, outline, id, NEW_TOPIC) : addSibling(text, outline, id, NEW_TOPIC),
+          node.kind === 'root'
+            ? addChild(text, outline, id, NEW_TOPIC)
+            : addSibling(text, outline, id, NEW_TOPIC, e.shiftKey ? 'before' : 'after'),
           true,
         );
-      } else if (e.key === 'F2') {
+      } else if (e.key === 'F2' || e.key === ' ') {
         e.preventDefault();
         startRename(id);
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (inputRef.current?.held()) return; // corrects the letters waiting there
         e.preventDefault();
         apply(deleteNode(text, outline, id));
       } else if (e.key === 'Escape') {
         mapRef.current?.execCommand('CLEAR_ACTIVE_NODE');
+      } else if (e.key.length === 1 || e.keyCode === 229) {
+        // A letter while a button has the focus: it goes to the name box too.
+        catchKeys();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [apply, selectNode, startRename, currentData]);
+  }, [apply, selectNode, startRename, redraw, selectedNode, isFocusedPane, reveal, toggleFold, catchKeys, commitName]);
+
+  // Ctrl+C / X / V on nodes: the clipboard holds markdown, so it also works with other apps.
+  useEffect(() => {
+    const target = (e: ClipboardEvent) => {
+      if (isTextInput(e.target) || fullscreenRef.current || !isFocusedPane()) return null;
+      if (window.getSelection()?.isCollapsed === false) return null; // text marked in a preview
+      return selectedNode();
+    };
+    const onCopy = (e: ClipboardEvent) => {
+      const id = target(e);
+      if (!id || !e.clipboardData) return;
+      const { text, outline } = latest.current;
+      e.preventDefault();
+      e.clipboardData.setData('text/plain', copyNodes(text, outline, [id]));
+      if (e.type === 'cut') apply(deleteNode(text, outline, id));
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      const id = target(e);
+      if (!id) return;
+      e.preventDefault();
+      const { text, outline } = latest.current;
+      const result = pasteNodes(text, outline, id, e.clipboardData?.getData('text/plain') ?? '');
+      if (!result) return;
+      reveal(id);
+      apply(result);
+    };
+    window.addEventListener('copy', onCopy);
+    window.addEventListener('cut', onCopy);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('copy', onCopy);
+      window.removeEventListener('cut', onCopy);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [apply, isFocusedPane, selectedNode, reveal]);
 
   // Hidden wheel diagnostics (Ctrl+Alt+W): what each wheel / touchpad event carried and
   // how it was taken, to tune wheelGestures.ts on real devices.
@@ -719,7 +911,8 @@ export function MindMapView({
     // Right-button drag pans the canvas, so the browser's context menu stays closed.
     <div className="mindmap" data-mm-theme={theme} ref={canvasRef} onContextMenu={(e) => e.preventDefault()}>
       {/* The library owns this element (destroy() clears its innerHTML); React content lives beside it. */}
-      <div className="mindmap-canvas" ref={mapElRef} />
+      {/* The library reports a clicked node on a timer; a letter may be typed before that. */}
+      <div className="mindmap-canvas" ref={mapElRef} onClick={catchKeys} />
       {wheelLog && (
         <div className="mindmap-wheel-debug" aria-label="휠 입력 진단">
           <div>휠 진단 (Ctrl+Alt+W로 닫기) · 종류 dx dy wheelDeltaY ctrl mode</div>
@@ -786,15 +979,16 @@ export function MindMapView({
           onClose={() => setPalette(null)}
         />
       )}
-      {rename && (
-        <RenameBox
-          key={rename.id}
-          initial={rename.initial}
-          style={{ left: rename.left, top: rename.top, width: rename.width, minHeight: rename.height }}
-          onDone={finishRename}
-          handle={renameRef}
-        />
-      )}
+      <NodeInput
+        rename={rename}
+        onTyping={() => {
+          if (redrawing.current) return 'wait';
+          const id = selectedNode();
+          return !!id && startRename(id, true);
+        }}
+        onDone={finishRename}
+        handle={inputRef}
+      />
       {cards.map((card) => {
         const node = nodesById.get(card.id);
         if (!node) return null;
@@ -892,52 +1086,93 @@ function FullscreenPanel({
 
 // ----- rename box ---------------------------------------------------------------------------
 
-interface RenameBoxHandle {
+interface NodeInputHandle {
   commit(): void;
+  focus(): void;
+  /** Letters typed before the name box could open. */
+  held(): string;
+  clear(): void;
 }
 
-/** Inline label editor over a node: Enter / click away saves, Esc cancels. */
-function RenameBox({
-  initial,
-  style,
+/** How naming ended, when not with Enter: Tab (go on with a child) or a click elsewhere. */
+type RenameEnd = 'child' | 'blur';
+
+/**
+ * The name box over a node: Enter / click away saves, Tab saves and adds a child, Esc cancels.
+ * Between edits the same element stays in the page, invisible and focused, and waits for a
+ * letter; replacing it when naming starts would break off the Korean letter being composed.
+ */
+function NodeInput({
+  rename,
+  onTyping,
   onDone,
   handle,
 }: {
-  initial: string;
-  style: React.CSSProperties;
-  onDone: (value: string | null) => void;
-  handle: Ref<RenameBoxHandle>;
+  rename: Rename | null;
+  /** A letter was typed on the selected node. False: it cannot be renamed; 'wait': the map is being redrawn. */
+  onTyping: () => boolean | 'wait';
+  onDone: (value: string | null, then?: RenameEnd) => void;
+  handle: Ref<NodeInputHandle>;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const done = useRef(false);
-  const finish = (value: string | null) => {
-    if (done.current) return;
-    done.current = true;
-    onDone(value);
+  const editing = useRef(false);
+  const finish = (value: string | null, then?: RenameEnd) => {
+    if (!editing.current) return;
+    editing.current = false;
+    inputRef.current!.value = '';
+    onDone(value, then);
   };
-  useImperativeHandle(handle, () => ({ commit: () => finish(inputRef.current?.value ?? null) }));
-  useEffect(() => {
-    inputRef.current?.focus();
-    inputRef.current?.select();
-  }, []);
+  useImperativeHandle(handle, () => ({
+    commit: () => finish(inputRef.current?.value ?? null),
+    focus: () => inputRef.current?.focus({ preventScroll: true }),
+    held: () => (editing.current ? '' : (inputRef.current?.value ?? '')),
+    clear: () => {
+      inputRef.current!.value = '';
+    },
+  }));
+  useLayoutEffect(() => {
+    const input = inputRef.current!;
+    editing.current = !!rename;
+    if (!rename || rename.typed) return;
+    input.value = rename.initial;
+    input.focus({ preventScroll: true });
+    input.select();
+  }, [rename]);
+  const typing = () => {
+    if (editing.current) return;
+    const started = onTyping();
+    if (started === 'wait') return;
+    if (started) editing.current = true;
+    else inputRef.current!.value = '';
+  };
   return (
     <input
       ref={inputRef}
-      className="mindmap-rename"
-      style={style}
-      defaultValue={initial}
+      className={rename ? 'mindmap-rename' : 'mindmap-key-catcher'}
+      style={rename ? { left: rename.left, top: rename.top, width: rename.width, minHeight: rename.height } : undefined}
+      data-key-catcher={rename ? undefined : ''}
       aria-label="주제 이름"
+      autoComplete="off"
+      spellCheck={false}
+      tabIndex={rename ? undefined : -1}
+      onCompositionStart={typing}
+      onInput={typing}
       onKeyDown={(e) => {
+        if (!editing.current) return; // the map's own keys
         e.stopPropagation();
+        if (e.nativeEvent.isComposing) return;
         if (e.key === 'Enter') {
           e.preventDefault();
           finish(e.currentTarget.value);
+        } else if (e.key === 'Tab') {
+          e.preventDefault();
+          finish(e.currentTarget.value, 'child');
         } else if (e.key === 'Escape') {
           e.preventDefault();
           finish(null);
         }
       }}
-      onBlur={(e) => finish(e.currentTarget.value)}
+      onBlur={(e) => finish(e.currentTarget.value, 'blur')}
     />
   );
 }
