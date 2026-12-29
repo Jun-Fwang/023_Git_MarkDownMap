@@ -151,7 +151,7 @@ test('the preview shows no outlines, reading or editing (M206 item 7)', async ({
   expect(await frame('.preview-block.editing')).toEqual({ border: 'rgba(0, 0, 0, 0)', shadow: 'none' });
 });
 
-test('the toolbar: Preview, and Plain text · MindMap under 고급 모드; no mode shortcuts', async ({ page }) => {
+test('the toolbar: Preview, and Plain text · MindMap under 고급 모드; no mode shortcuts', async ({ page, context }) => {
   await openDemoFile(page, ['기획', 'PRD.md'], 'preview');
   const bar = page.locator('.mode-switch');
   const preview = bar.getByRole('button', { name: 'Preview', exact: true });
@@ -169,7 +169,10 @@ test('the toolbar: Preview, and Plain text · MindMap under 고급 모드; no mo
   await expect(preview).toHaveClass('main-mode');
   expect(await preview.evaluate((el) => getComputedStyle(el).boxShadow)).not.toBe('none');
 
-  // The old shortcuts do nothing now (Ctrl+Shift+V pastes nothing either).
+  // The old shortcuts do nothing now. Ctrl+Shift+V is the browser's own paste, so the
+  // clipboard is emptied first: an earlier test may have left text on it.
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(() => navigator.clipboard.writeText(''));
   await page.locator(EDITOR).click();
   const before = await sourceText(page);
   for (const key of ['Control+1', 'Control+2', 'Control+Shift+V']) await page.keyboard.press(key);
