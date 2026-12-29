@@ -14,7 +14,7 @@
  * - Next to a heading → a heading at that heading's level.
  */
 import { styleComment, type NodeStyle } from '../outline/nodeStyle';
-import { allNodes, buildOutline, type OutlineNode, type Range } from '../outline/outline';
+import { allNodes, buildOutline, findNodeAtOffset, type OutlineNode, type Range } from '../outline/outline';
 
 export interface TextEdit {
   from: number;
@@ -43,24 +43,117 @@ export function renameNode(text: string, root: OutlineNode, id: string, title: s
   if (!node || (node.kind === 'root' && node.depth === 0)) return null;
   const label = sanitizeTitle(title);
   if (node.labelRange) {
-    return finish(text, splice(text, node.labelRange[0], node.labelRange[1], label), node.sectionRange[0]);
+    // Without a name, no gap is left before the image or style comment.
+    const end = label ? node.labelRange[1] : (labelTail(node)?.[0] ?? node.labelRange[1]);
+    return finish(text, splice(text, node.labelRange[0], end, label), node.sectionRange[0]);
   }
   // Empty heading ("##") or empty list item ("- "): rewrite the rest of the line after the syntax.
   const ls = lineStart(text, node.sectionRange[0]);
   const line = lineAt(text, ls);
   const syntax =
     node.kind === 'listItem' ? (LIST_LINE.exec(line)?.slice(1, 3).join('') ?? '') : (/^#{1,6}/.exec(line)?.[0] ?? '');
-  // Keep a style comment that is the whole label ("## <!-- mm:... -->").
-  const end = node.styleRange ? node.styleRange[0] : ls + line.length;
-  const insert = ' ' + label + (node.styleRange ? ' ' : '');
+  // Keep the image or style comment that is the whole label ("## ![](a.png) <!-- mm:... -->").
+  const tail = labelTail(node);
+  const end = tail ? tail[0] : ls + line.length;
+  const insert = ' ' + label + (tail ? ' ' : '');
   return finish(text, splice(text, ls + syntax.length, end, insert), node.sectionRange[0]);
 }
 
+/** Whether a node has something its style comment can follow (not the virtual root or an empty item). */
+export const canHoldStyle = (node: OutlineNode) => !!(node.labelRange || labelTail(node));
+
 /**
- * Sets (or with an empty style, removes) the mind-map style comment of a node,
- * optionally of its whole subtree too (PRD M-10, D-9). Only the comments change;
- * nodes without a label (and the virtual root) are skipped.
+ * Changes the mind-map style comments of nodes: `change` gets each node's own style and
+ * returns the new one. Only the comments change; nodes that cannot hold one are skipped.
  * Returns null when nothing would change.
+ */
+export function changeStyles(
+  text: string,
+  root: OutlineNode,
+  ids: string[],
+  change: (style: NodeStyle, node: OutlineNode) => NodeStyle,
+): TreeOpResult | null {
+  const wanted = new Set(ids);
+  const targets = allNodes(root).filter((n) => wanted.has(n.id) && canHoldStyle(n));
+  const edits = targets.flatMap((n) => styleEdit(text, n, change(n.style ?? {}, n)) ?? []);
+  if (!edits.length) return null;
+  let next = text;
+  for (const e of edits.sort((a, b) => b.from - a.from)) next = applyEdit(next, e);
+  return finish(text, next, targets[0].sectionRange[0]);
+}
+
+/** The edit that gives a node this style; null when it already has it. */
+function styleEdit(text: string, n: OutlineNode, style: NodeStyle): TextEdit | null {
+  const comment = styleComment(style);
+  if (n.styleRange) {
+    // Replace the comment; removing it also drops the spaces before it.
+    let from = n.styleRange[0];
+    if (text.slice(from, n.styleRange[1]) === comment) return null;
+    if (!comment) while (from > 0 && (text[from - 1] === ' ' || text[from - 1] === '\t')) from--;
+    return { from, to: n.styleRange[1], insert: comment };
+  }
+  if (!comment) return null;
+  const at = n.images.length ? n.images[n.images.length - 1].range[1] : n.labelRange![1];
+  return { from: at, to: at, insert: ' ' + comment };
+}
+
+/**
+ * Puts an image at the end of a node's label, in place of the one it has; `src` null
+ * removes it (PRD M-17). The virtual root has no line of its own: it gets a child
+ * with the image instead.
+ */
+export function setNodeImage(text: string, root: OutlineNode, id: string, src: string | null): TreeOpResult | null {
+  const node = findById(root, id);
+  if (!node) return null;
+  if (node.kind === 'root' && node.depth === 0) {
+    return src === null ? null : addImageChild(text, root, id, src);
+  }
+  const image = src === null ? '' : imageSource(src);
+  const kept = styleComment({ ...node.style, iw: undefined }); // not the old image's width
+  const parts = [labelSource(text, node), image, kept].filter(Boolean).join(' ');
+  const start = node.labelRange?.[0] ?? labelTail(node)?.[0];
+  if (start !== undefined) {
+    const end = labelTail(node)?.[1] ?? node.labelRange![1];
+    const next = splice(text, start, end, parts);
+    return next === text ? null : finish(text, next, node.sectionRange[0]);
+  }
+  if (!image) return null;
+  const named = renameNode(text, root, id, 'x');
+  return chain(text, root, named, (t, o) =>
+    chain(t, o, setNodeImage(t, o, id, src), (t2, o2) => renameNode(t2, o2, id, '')),
+  );
+}
+
+/** Adds a child that is just an image. */
+function addImageChild(text: string, root: OutlineNode, parentId: string, src: string): TreeOpResult | null {
+  return chain(text, root, addChild(text, root, parentId, 'x'), (t, o, focus) => {
+    const child = findNodeAtOffset(o, focus);
+    return chain(t, o, setNodeImage(t, o, child.id, src), (t2, o2) => renameNode(t2, o2, child.id, ''));
+  });
+}
+
+/** Puts images on a node: one goes into the node itself, more of them become its children. */
+export function addImages(text: string, root: OutlineNode, id: string, srcs: string[]): TreeOpResult | null {
+  if (srcs.length === 1) return setNodeImage(text, root, id, srcs[0]);
+  let result: TreeOpResult | null = null;
+  // Added as the last child each time, so the node's index path stays the same.
+  for (const src of srcs) result = chain(text, root, result, (t, o) => addImageChild(t, o, id, src));
+  return result;
+}
+
+/** Markdown of an image; a path with spaces or brackets needs `<…>`. */
+const imageSource = (src: string) => `![](${/[\s()<>]/.test(src) ? `<${src.replace(/[<>\n]/g, '')}>` : src})`;
+
+/** From the first image after the label to the end of the style comment; null when it has neither. */
+function labelTail(node: OutlineNode): Range | null {
+  const ranges = [...node.images.map((i) => i.range), ...(node.styleRange ? [node.styleRange] : [])];
+  return ranges.length ? [ranges[0][0], ranges[ranges.length - 1][1]] : null;
+}
+
+/**
+ * Sets (or with an empty style, removes) the look of a node — color, bold, shape —
+ * optionally of its whole subtree too (PRD M-10, D-9). What else a node's comment
+ * holds, such as its image width, stays.
  */
 export function setNodeStyle(
   text: string,
@@ -71,26 +164,9 @@ export function setNodeStyle(
 ): TreeOpResult | null {
   const node = findById(root, id);
   if (!node) return null;
-  const comment = styleComment(style);
-  const targets = (withDescendants ? allNodes(node) : [node]).filter((n) => n.labelRange || n.styleRange);
-  const edits: TextEdit[] = [];
-  for (const n of targets) {
-    if (n.styleRange) {
-      // Replace the comment; removing it also drops the spaces before it.
-      let from = n.styleRange[0];
-      if (!comment) while (from > 0 && (text[from - 1] === ' ' || text[from - 1] === '\t')) from--;
-      if (text.slice(n.styleRange[0], n.styleRange[1]) !== comment) {
-        edits.push({ from, to: n.styleRange[1], insert: comment });
-      }
-    } else if (comment) {
-      const at = n.labelRange![1];
-      edits.push({ from: at, to: at, insert: ' ' + comment });
-    }
-  }
-  if (!edits.length) return null;
-  let next = text;
-  for (const e of edits.sort((a, b) => b.from - a.from)) next = applyEdit(next, e);
-  return finish(text, next, node.sectionRange[0]);
+  const { bg, bold, shape } = style;
+  const ids = (withDescendants ? allNodes(node) : [node]).map((n) => n.id);
+  return changeStyles(text, root, ids, (own) => ({ ...own, bg, bold, shape }));
 }
 
 /** Adds a new last child (XMind Tab). */
@@ -189,15 +265,15 @@ export function pasteNodes(text: string, root: OutlineNode, parentId: string, cl
   return focus < 0 ? null : finish(text, next, focus);
 }
 
-/** Two operations as one edit (one undo step): `second` gets the text and outline `first` leaves. */
+/** Two operations as one edit (one undo step): `second` gets the text, outline and focus `first` leaves. */
 export function chain(
   text: string,
   root: OutlineNode,
   first: TreeOpResult | null,
-  second: (text: string, root: OutlineNode) => TreeOpResult | null,
+  second: (text: string, root: OutlineNode, focus: number) => TreeOpResult | null,
 ): TreeOpResult | null {
-  if (!first) return second(text, root);
-  const result = second(first.text, buildOutline(first.text, root.title));
+  if (!first) return second(text, root, 0);
+  const result = second(first.text, buildOutline(first.text, root.title), first.focus);
   return result ? finish(text, result.text, result.focus) : first;
 }
 
@@ -414,12 +490,12 @@ function labelSource(text: string, node: OutlineNode): string {
     .join(' ');
 }
 
-/** The label plus its style comment, if any (kept when a node changes form). */
+/** The label plus its images and style comment, if any (kept when a node changes form). */
 function labelWithStyle(text: string, node: OutlineNode): string {
-  const label = labelSource(text, node);
-  if (!node.styleRange) return label;
-  const comment = text.slice(node.styleRange[0], node.styleRange[1]);
-  return label ? `${label} ${comment}` : comment;
+  const tail = labelTail(node);
+  return [labelSource(text, node), tail ? text.slice(tail[0], tail[1]).replace(/\s*\n\s*/g, ' ') : '']
+    .filter(Boolean)
+    .join(' ');
 }
 
 /** A body block's source with its own indentation removed. */

@@ -881,6 +881,70 @@ kbd {
   white-space: nowrap;
 }
 
+/* A node with an image: the image on top, its label below (PRD M-17). */
+.mm-node.with-image {
+  flex-direction: column;
+  max-width: none;
+  padding: 6px;
+}
+
+.mm-node-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+}
+
+.mm-node-row:empty {
+  display: none;
+}
+
+.mm-node-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mm-image {
+  position: relative;
+  flex: none;
+}
+
+.mm-image.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.mm-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 4px;
+}
+
+.mm-image-resize {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--bg);
+  border-radius: 3px;
+  background: var(--accent);
+  cursor: nwse-resize;
+  opacity: 0;
+}
+
+.mm-node:hover .mm-image-resize,
+.mm-image.resizing .mm-image-resize {
+  opacity: 1;
+}
+
 .mm-node.root {
   color: #fff;
   font-size: 16px;
@@ -958,6 +1022,17 @@ kbd {
   color: var(--fg);
   font: inherit;
   cursor: pointer;
+}
+
+.mm-file {
+  text-align: center;
+}
+
+.mm-file input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
 }
 
 .mm-chip:hover {

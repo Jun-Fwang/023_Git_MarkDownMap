@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderMarkdown } from '../markdown/render';
 import { parseStyleComment, styleComment } from '../outline/nodeStyle';
 import { allNodes, buildOutline, sliceRange } from '../outline/outline';
-import { applyEdit, moveNode, renameNode, setNodeStyle, type TreeOpResult } from './treeOps';
+import { addImages, applyEdit, moveNode, renameNode, setNodeImage, setNodeStyle, type TreeOpResult } from './treeOps';
 
 const outline = (md: string) => buildOutline(md, 'file');
 const nodeOf = (md: string, title: string) => {
@@ -110,5 +110,57 @@ describe('style comments survive other edits', () => {
     );
     expect(out).toContain(`### 항목 ${RED}`);
     expect(nodeOf(out, '항목').style).toEqual({ bg: '#f28b82' });
+  });
+});
+
+describe('images in nodes (PRD M-17)', () => {
+  const at = (md: string, id: string) => allNodes(buildOutline(md, 'file')).find((n) => n.id === id)!;
+  const run = (md: string, id: string, src: string | null) => setNodeImage(md, buildOutline(md, 'file'), id, src)?.text;
+
+  it('reads the images at the end of a label, not those inside it', () => {
+    const md = '# A\n\n## 하나 ![그림](images/a.png) ![](b.png) <!-- mm:{"iw":300} -->\n\n- ![x](c.png) 글\n';
+    const one = at(md, 'root/0');
+    expect(one.title).toBe('하나');
+    expect(one.images.map((i) => i.src)).toEqual(['images/a.png', 'b.png']);
+    expect(one.style).toEqual({ iw: 300 });
+    expect(md.slice(...one.labelRange!)).toBe('하나');
+    expect(at(md, 'root/0/0').images).toEqual([]);
+    expect(at(md, 'root/0/0').title).toBe('x 글');
+  });
+
+  it('adds, replaces and removes an image; a new image forgets the old width', () => {
+    const md = '# A\n\n- 하나 <!-- mm:{"bg":"#aecbfa","iw":300} -->\n';
+    const added = run(md, 'root/0', 'images/a.png')!;
+    expect(added).toBe('# A\n\n- 하나 ![](images/a.png) <!-- mm:{"bg":"#aecbfa"} -->\n');
+    expect(run(added, 'root/0', 'b c.png')).toBe('# A\n\n- 하나 ![](<b c.png>) <!-- mm:{"bg":"#aecbfa"} -->\n');
+    expect(run(added, 'root/0', null)).toBe('# A\n\n- 하나 <!-- mm:{"bg":"#aecbfa"} -->\n');
+    expect(run('# A\n', 'root', null)).toBeUndefined();
+  });
+
+  it('works on empty nodes and on the file name node', () => {
+    expect(run('# A\n\n-\n', 'root/0', 'a.png')).toBe('# A\n\n- ![](a.png)\n');
+    expect(run('글\n', 'root', 'a.png')).toBe('글\n\n## ![](a.png)\n');
+  });
+
+  it('renaming keeps the image, also when the node has no name', () => {
+    const md = '## 하나 ![](a.png) <!-- mm:{"iw":99} -->\n';
+    const o = (t: string) => buildOutline(t, 'file');
+    const empty = renameNode(md, o(md), 'root/0', '')!.text;
+    expect(empty).toBe('## ![](a.png) <!-- mm:{"iw":99} -->\n');
+    expect(renameNode(empty, o(empty), 'root/0', '둘')!.text).toBe('## 둘 ![](a.png) <!-- mm:{"iw":99} -->\n');
+  });
+
+  it('several images become children, as one edit', () => {
+    const md = '# A\n\n- 하나\n';
+    const result = addImages(md, buildOutline(md, 'file'), 'root/0', ['a.png', 'b.png'])!;
+    expect(result.text).toBe('# A\n\n- 하나\n  - ![](a.png)\n  - ![](b.png)\n');
+    expect(applyEdit(md, result.edit)).toBe(result.text);
+  });
+
+  it('a colour for the whole subtree leaves each image width alone', () => {
+    const md = '## 하나\n\n- ![](a.png) <!-- mm:{"iw":80} -->\n';
+    expect(setNodeStyle(md, buildOutline(md, 'file'), 'root/0', { bold: true }, true)!.text).toBe(
+      '## 하나 <!-- mm:{"bold":true} -->\n\n- ![](a.png) <!-- mm:{"bold":true,"iw":80} -->\n',
+    );
   });
 });

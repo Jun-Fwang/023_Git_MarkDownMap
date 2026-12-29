@@ -4,6 +4,8 @@ import { classifyDropped } from '../core/fs/drop';
 import { splitLineEndings, withLineEndings, type LineEnding } from '../core/fs/lineEndings';
 import { Explorer } from './explorer/Explorer';
 import { ImageBaseContext } from './localImages';
+import { imageType } from '../core/markdown/images';
+import { dropImagesAt, fromPath, imageFiles } from './modes/imageDrop';
 import { SidebarResizer } from './explorer/SidebarResizer';
 import { useSidebarWidth } from './explorer/sidebarWidth';
 import { isTextInput } from './dom';
@@ -22,6 +24,8 @@ import { ModeSwitch } from './ModeSwitch';
 import type { TextEdit } from '../core/treeOps/treeOps';
 import { askUnsaved, guardWindowClose, listenFileDrop, setWindowTitle } from './platform';
 import { checkForUpdate } from './updater';
+
+const IMAGE_DROP_HINT = '사진은 MindMap 모드에서 노드 위에 놓으면 들어갑니다';
 
 /**
  * An open document. `text` is the single source of truth that every view of it
@@ -589,6 +593,10 @@ export function Workspace({
           return;
         }
         setDropActive(false);
+        if (event.paths.length && event.paths.every((p) => imageType(p))) {
+          if (!dropImagesAt(event.x, event.y, event.paths.map(fromPath))) setNotice(IMAGE_DROP_HINT);
+          return;
+        }
         const { folder, file, skipped } = await classifyDropped(event.paths, fileSystem);
         if (folder) showFolderRef.current(folder);
         if (file) await openFileRef.current(file);
@@ -603,6 +611,11 @@ export function Workspace({
     const prevent = (e: DragEvent) => e.preventDefault();
     const onDrop = (e: DragEvent) => {
       e.preventDefault();
+      const images = imageFiles(e.dataTransfer);
+      if (images.length) {
+        if (!dropImagesAt(e.clientX, e.clientY, images)) setNotice(IMAGE_DROP_HINT);
+        return;
+      }
       setNotice('끌어서 열기는 데스크톱 앱에서 사용할 수 있습니다');
     };
     window.addEventListener('dragover', prevent);
@@ -661,6 +674,31 @@ export function Workspace({
   useEffect(() => {
     saveDocRef.current = saveDoc;
   }, [saveDoc]);
+
+  /**
+   * Writes an image into the `images` folder next to a document's file (PRD M-17) and
+   * returns how the markdown refers to it. A document that has no file yet is saved first.
+   */
+  const saveImageFor = useCallback(async (id: number, name: string, bytes: Uint8Array) => {
+    const pathNow = () => docsRef.current.find((d) => d.id === id)?.path ?? null;
+    let path = pathNow();
+    if (!path) {
+      setNotice('사진은 md 파일 옆 images 폴더에 저장됩니다. 먼저 파일을 저장해 주세요');
+      const d = docsRef.current.find((doc) => doc.id === id);
+      if (!d || !(await saveDocRef.current(d))) return null;
+      // The new path arrives with the next render.
+      for (let i = 0; i < 50 && !(path = pathNow()); i++) await new Promise((r) => setTimeout(r, 20));
+      if (!path) return null;
+    }
+    try {
+      const saved = await fileSystem.saveImage(path, name, bytes);
+      setExplorerVersion((v) => v + 1);
+      return `images/${saved}`;
+    } catch (err) {
+      setNotice(`사진을 저장하지 못했습니다: ${String(err)}`);
+      return null;
+    }
+  }, []);
 
   /** Ctrl+Shift+S (and Ctrl+S on an untitled document). */
   const saveAs = useCallback(async () => {
@@ -1080,6 +1118,8 @@ export function Workspace({
                             handle={modeHandleFor(pane.id)}
                             dark={dark}
                             viewState={mindMapState(paneDoc.id)}
+                            onSaveImage={(name, bytes) => saveImageFor(paneDoc.id, name, bytes)}
+                            onNotice={setNotice}
                           />
                         </ViewErrorBoundary>
                       )}

@@ -61,6 +61,17 @@ export function resolveImagePath(src: string, docPath: string | null, rootPath: 
   return normalize(base + sep + s, sep);
 }
 
+/**
+ * How a markdown file at `docPath` refers to an image at `path`, when the image is in the
+ * file's folder or below it; null when it is elsewhere or its name would need escaping.
+ */
+export function relativeImageSrc(path: string, docPath: string): string | null {
+  const base = dirOf(docPath) + '/';
+  const plain = (p: string) => p.replace(/\\/g, '/');
+  if (!plain(path).toLowerCase().startsWith(plain(base).toLowerCase()) || /[%#?<>]/.test(path)) return null;
+  return plain(path).slice(base.length);
+}
+
 /** Collapses `.`/`..` and mixed separators into one style. */
 function normalize(path: string, sep: string): string {
   const unc = sep === '\\' && /^[\\/]{2}/.test(path);

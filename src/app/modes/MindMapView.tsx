@@ -18,15 +18,19 @@ import { buildOutline, findNodeAtOffset, hasPreview, sliceRange, type OutlineNod
 import { renderMarkdown } from '../../core/markdown/render';
 import {
   addChild,
+  addImages,
   addParent,
   addSibling,
+  canHoldStyle,
   chain,
+  changeStyles,
   copyNodes,
   deleteNode,
   duplicateNode,
   moveNode,
   pasteNodes,
   renameNode,
+  setNodeImage,
   setNodeStyle,
   shiftNode,
   type TextEdit,
@@ -50,7 +54,10 @@ import {
   saveMindMapTheme,
   type MindMapThemeName,
 } from './mindMapThemes';
-import type { NodeStyle } from '../../core/outline/nodeStyle';
+import { IMAGE_WIDTH, type NodeStyle } from '../../core/outline/nodeStyle';
+import { relativeImageSrc } from '../../core/markdown/images';
+import { forgetNodeImage, imageFileName, shownImage, type ShownImage } from './nodeImages';
+import { fromFile, IMAGE_DROP, imageFiles, type DroppedImage, type ImageDrop } from './imageDrop';
 import { handleWheel, WheelClassifier } from './wheelGestures';
 
 // (aliased: the hooks lint rule treats any use* call as a React hook)
@@ -79,7 +86,7 @@ const readLayout = (): Layout => {
 const NEW_TOPIC = '새 주제';
 
 const SHORTCUTS =
-  '클릭: 선택 · 끌기: 옮기기 · 우클릭 드래그: 화면 이동 · 휠: 확대/축소 · Tab: 하위 주제 · Enter/Shift+Enter: 아래/위에 주제 · Ctrl+Enter: 상위 주제 · 바로 글자 치기/F2/더블클릭: 이름 바꾸기 · Alt+↑↓: 순서 · Ctrl+C/X/V/D: 복사/잘라내기/붙여넣기/복제 · Ctrl+/: 접기 · 노드 우클릭 또는 🎨: 색/스타일 · Delete: 삭제 · 방향키: 이동 · Ctrl+Z: 실행 취소';
+  '클릭: 선택 · 끌기: 옮기기 · 우클릭 드래그: 화면 이동 · 휠: 확대/축소 · Tab: 하위 주제 · Enter/Shift+Enter: 아래/위에 주제 · Ctrl+Enter: 상위 주제 · 바로 글자 치기/F2/더블클릭: 이름 바꾸기 · Alt+↑↓: 순서 · Ctrl+C/X/V/D: 복사/잘라내기/붙여넣기/복제 · 사진: Ctrl+V 또는 끌어다 놓기 · Ctrl+/: 접기 · 노드 우클릭 또는 🎨: 색/스타일 · Delete: 삭제 · 방향키: 이동 · Ctrl+Z: 실행 취소';
 
 /** The parts of the library's Drag plugin instance that MindMapView adjusts. */
 interface DragInternals {
@@ -97,6 +104,7 @@ interface MindMapData {
     panelHtml?: string;
     /** Size the user dragged the panel to (default size when absent). */
     panelSize?: PanelSize;
+    images?: ShownImage[];
     /** Node style from the document (PRD D-9): bold label, dark text on a fill color. */
     bold?: boolean;
     colored?: boolean;
@@ -117,6 +125,9 @@ interface DataContext {
   panelSizes: Map<string, PanelSize>;
   theme: MindMapThemeName;
   dark: boolean;
+  imageBase: ImageBase;
+  /** An image that was still loading can be drawn now. */
+  onImage: () => void;
 }
 
 /** `branch`: index of the first-level branch the node is in (-1 for the root); `level`: 0 for the root. */
@@ -125,9 +136,11 @@ function toMindMapData(node: OutlineNode, ctx: DataContext, branch = -1, level =
   // A node shown as a panel already displays its whole section, so its children are hidden.
   const panel = ctx.panels.has(key) && hasPreview(node);
   const panelSize = panel ? ctx.panelSizes.get(key) : undefined;
+  const images = panel ? [] : node.images.map((i) => shownImage(i, node.style?.iw, ctx.imageBase, ctx.onImage));
   return {
     data: {
-      text: node.title || '(빈 항목)',
+      text: node.title || (images.length ? '' : '(빈 항목)'),
+      ...(images.length ? { images } : {}),
       uid: node.id,
       hasPreview: hasPreview(node),
       expand: !panel && !ctx.collapsed.has(key),
@@ -187,6 +200,9 @@ interface MindMapViewProps {
   dark: boolean;
   /** Collapsed nodes and preview panels, kept by the parent so they survive mode switches. */
   viewState: MindMapViewState;
+  /** Writes an image next to the document's file and returns its `src`; null when that failed. */
+  onSaveImage: (name: string, bytes: Uint8Array) => Promise<string | null>;
+  onNotice: (message: string) => void;
 }
 
 /**
@@ -205,6 +221,8 @@ export function MindMapView({
   handle,
   dark,
   viewState,
+  onSaveImage,
+  onNotice,
 }: MindMapViewProps) {
   const outline = useMemo(() => buildOutline(text, fileName), [text, fileName]);
   const nodesById = useMemo(() => indexById(outline), [outline]);
@@ -254,8 +272,9 @@ export function MindMapView({
   const panels = useRef(viewState.panels);
   const panelSizes = useRef(viewState.panelSizes);
   /** Mind-map data for the current document, collapsed nodes and preview panels. */
+  const imageReady = useRef(() => {});
   const currentData = useCallback(() => {
-    const { text, outline, keys, dark } = latest.current;
+    const { text, outline, keys, dark, imageBase } = latest.current;
     return toMindMapData(outline, {
       text,
       keys,
@@ -264,6 +283,8 @@ export function MindMapView({
       panelSizes: panelSizes.current,
       theme: themeRef.current,
       dark,
+      imageBase,
+      onImage: () => imageReady.current(),
     });
   }, []);
   const selected = useRef<string | null>(null);
@@ -361,6 +382,7 @@ export function MindMapView({
   );
   const togglePanelRef = useRef(togglePanel);
   const resizePanelRef = useRef(resizePanel);
+  const resizeImageRef = useRef<(id: string, width: number | null) => void>(() => {});
   useEffect(() => {
     togglePanelRef.current = togglePanel;
     resizePanelRef.current = resizePanel;
@@ -431,6 +453,13 @@ export function MindMapView({
     onEdit(result.edit);
   }, []);
 
+  useEffect(() => {
+    resizeImageRef.current = (id, width) => {
+      const { text, outline } = latest.current;
+      apply(changeStyles(text, outline, [id], (own) => ({ ...own, iw: width ?? undefined })));
+    };
+  });
+
   /** Opens a folded node or a preview panel, so that a node added under it shows. */
   const reveal = useCallback((id: string) => {
     const key = latest.current.keys.get(id) ?? '';
@@ -469,7 +498,7 @@ export function MindMapView({
   const openPalette = useCallback((id: string, left: number, top: number) => {
     const n = latest.current.nodesById.get(id);
     const box = canvasRef.current?.getBoundingClientRect();
-    if (!n || !(n.labelRange || n.styleRange) || !box) return;
+    if (!n || !canHoldStyle(n) || !box) return;
     setPalette({
       id,
       left: Math.max(8, Math.min(left, box.width - PALETTE_SIZE.width - 8)),
@@ -524,6 +553,12 @@ export function MindMapView({
     const onFoldElsewhere = () => {
       if (map?.renderer.isRendering) redrawAfterRender = true;
       else redraw();
+    };
+    // Several images are usually ready together: one redraw for all of them.
+    let imageTimer: ReturnType<typeof setTimeout> | undefined;
+    imageReady.current = () => {
+      clearTimeout(imageTimer);
+      imageTimer = setTimeout(onFoldElsewhere, 30);
     };
     const onRenderStart = () => {
       started.current = asked.current;
@@ -586,6 +621,7 @@ export function MindMapView({
             onPreview: toggleCard,
             onTogglePanel: (id) => togglePanelRef.current(id),
             onResizePanel: (id, size) => resizePanelRef.current(id, size),
+            onResizeImage: (id, width) => resizeImageRef.current(id, width),
             onFullscreen: (id) => setFullscreen(latest.current.keys.get(id) ?? null),
             imageBase: () => latest.current.imageBase,
           }),
@@ -682,6 +718,8 @@ export function MindMapView({
     }, 0);
     return () => {
       clearTimeout(timer);
+      clearTimeout(imageTimer);
+      imageReady.current = () => {};
       state.listeners.delete(onFoldElsewhere);
       unfixDropDetection();
       window.removeEventListener('resize', onResize);
@@ -698,7 +736,7 @@ export function MindMapView({
       return;
     }
     redraw();
-  }, [outline, keys, redraw]);
+  }, [outline, keys, redraw, imageBase.docPath, imageBase.rootPath]);
 
   // App theme or mind-map theme switched while the map is open.
   const firstDark = useRef(true);
@@ -719,7 +757,7 @@ export function MindMapView({
   /** Styles live on the node's own line, so the virtual root (file name) and empty items cannot have one. */
   const canStyle = (id: string | null) => {
     const n = id ? nodesById.get(id) : undefined;
-    return !!n && !!(n.labelRange || n.styleRange);
+    return !!n && canHoldStyle(n);
   };
   const applyStyle = useCallback(
     (id: string, style: NodeStyle, withDescendants: boolean) => {
@@ -728,6 +766,50 @@ export function MindMapView({
     },
     [apply],
   );
+
+  // ----- images (PRD M-17) -----------------------------------------------------------------
+
+  /** Saves images next to the document and puts them on a node. */
+  const insertImages = useCallback(
+    async (id: string, images: DroppedImage[]) => {
+      const key = latest.current.keys.get(id);
+      const srcs: string[] = [];
+      for (const image of images) {
+        const { docPath } = latest.current.imageBase;
+        // Already in the document's folder: linked where it is, not copied.
+        const inPlace = image.path && docPath ? relativeImageSrc(image.path, docPath) : null;
+        const name = imageFileName(image.name, image.type);
+        if (!inPlace && !name) continue;
+        const src = inPlace ?? (await onSaveImage(name!, await image.bytes()));
+        if (!src) return;
+        forgetNodeImage(src, latest.current.imageBase);
+        srcs.push(src);
+      }
+      if (!srcs.length) return onNotice('넣을 수 없는 사진 형식입니다');
+      // The document may have changed while the files were written: find the node again.
+      const { text, outline, keys } = latest.current;
+      const at = [...keys].find(([, k]) => k === key)?.[0];
+      if (at === undefined) return onNotice('사진을 넣을 노드가 없어졌습니다');
+      if (srcs.length > 1) reveal(at);
+      apply(addImages(text, outline, at, srcs));
+    },
+    [apply, reveal, onSaveImage, onNotice],
+  );
+  const insertImagesSafely = useCallback(
+    (id: string, images: DroppedImage[]) =>
+      void insertImages(id, images).catch((err) => onNotice(`사진을 넣지 못했습니다: ${String(err)}`)),
+    [insertImages, onNotice],
+  );
+
+  /** Id of the node drawn at a point of the window. */
+  const nodeAt = useCallback((x: number, y: number) => {
+    const el = document.elementFromPoint(x, y)?.closest('g.smm-node');
+    if (!el) return null;
+    for (const id of latest.current.nodesById.keys()) {
+      if (mapRef.current?.renderer.findNodeByUid(id)?.group?.node === el) return id;
+    }
+    return null;
+  }, []);
 
   // ----- keyboard (XMind-style, PRD M-5) ----------------------------------------------------
 
@@ -868,7 +950,11 @@ export function MindMapView({
       if (!id) return;
       e.preventDefault();
       const { text, outline } = latest.current;
-      const result = pasteNodes(text, outline, id, e.clipboardData?.getData('text/plain') ?? '');
+      const clip = e.clipboardData?.getData('text/plain') ?? '';
+      // Office apps put a picture of the text next to it: text wins.
+      const images = clip.trim() ? [] : imageFiles(e.clipboardData);
+      if (images.length) return insertImagesSafely(id, images);
+      const result = pasteNodes(text, outline, id, clip);
       if (!result) return;
       reveal(id);
       apply(result);
@@ -881,7 +967,18 @@ export function MindMapView({
       window.removeEventListener('cut', onCopy);
       window.removeEventListener('paste', onPaste);
     };
-  }, [apply, isFocusedPane, selectedNode, reveal]);
+  }, [apply, isFocusedPane, selectedNode, reveal, insertImagesSafely]);
+
+  // Image files dropped on the map: into the node under the pointer, else the selected one.
+  useEffect(() => {
+    const el = canvasRef.current!;
+    const onDrop = (e: Event) => {
+      const { x, y, images } = (e as CustomEvent<ImageDrop>).detail;
+      insertImagesSafely(nodeAt(x, y) ?? selectedNode() ?? latest.current.outline.id, images);
+    };
+    el.addEventListener(IMAGE_DROP, onDrop);
+    return () => el.removeEventListener(IMAGE_DROP, onDrop);
+  }, [insertImagesSafely, nodeAt, selectedNode]);
 
   // Hidden wheel diagnostics (Ctrl+Alt+W): what each wheel / touchpad event carried and
   // how it was taken, to tune wheelGestures.ts on real devices.
@@ -975,7 +1072,16 @@ export function MindMapView({
           hasChildren={nodesById.get(palette.id)!.children.length > 0}
           left={palette.left}
           top={palette.top}
+          hasImage={nodesById.get(palette.id)!.images.length > 0}
           onApply={(style, withDescendants) => applyStyle(palette.id, style, withDescendants)}
+          onImages={(files) => {
+            insertImagesSafely(palette.id, files);
+            setPalette(null);
+          }}
+          onRemoveImage={() => {
+            apply(setNodeImage(text, outline, palette.id, null));
+            setPalette(null);
+          }}
           onClose={() => setPalette(null)}
         />
       )}
@@ -1225,6 +1331,8 @@ interface NodeActions {
   onTogglePanel: (id: string) => void;
   /** A panel was dragged to a new size (null: reset to the default size). */
   onResizePanel: (id: string, size: PanelSize | null) => void;
+  /** An image was dragged to a new width (null: back to its own size). */
+  onResizeImage: (id: string, width: number | null) => void;
   /** Open the panel's section over the whole window. */
   onFullscreen: (id: string) => void;
   /** Where the document's file is, for its local images (PRD P-16). */
@@ -1304,6 +1412,59 @@ function createPanelResizeHandle(panel: HTMLElement, uid: string, actions: NodeA
   return handle;
 }
 
+/** An image inside a node, with a corner handle that resizes it (double-click: its own size). */
+function createImage(image: ShownImage, uid: string, actions: NodeActions): HTMLElement {
+  const box = document.createElement('div');
+  box.className = 'mm-image' + (image.url ? '' : ' empty');
+  box.style.width = `${image.width}px`;
+  box.style.height = `${image.height}px`;
+  if (!image.url) {
+    box.textContent = image.missing ? '사진 없음' : '사진 여는 중…';
+    if (image.missing) box.title = `이미지를 찾을 수 없습니다: ${image.src}`;
+    return box;
+  }
+  const img = document.createElement('img');
+  img.src = image.url;
+  img.alt = image.alt;
+  img.draggable = false;
+  const handle = document.createElement('div');
+  handle.className = 'mm-image-resize';
+  handle.title = '드래그해서 사진 크기 조절 (더블클릭: 원래 크기)';
+  handle.setAttribute('aria-label', '사진 크기 조절');
+  handle.addEventListener('dblclick', (e) => {
+    e.stopPropagation();
+    actions.onResizeImage(uid, null);
+  });
+  handle.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    // Not a node drag / selection in the library.
+    e.stopPropagation();
+    e.preventDefault();
+    // The map may be zoomed: screen pixels → image pixels.
+    const scale = box.getBoundingClientRect().width / box.offsetWidth || 1;
+    const holder = box.closest('foreignObject');
+    let width = image.width;
+    if (holder) holder.style.overflow = 'visible';
+    box.classList.add('resizing');
+    const onMove = (ev: MouseEvent) => {
+      width = clamp(image.width + (ev.clientX - e.clientX) / scale, IMAGE_WIDTH.min, IMAGE_WIDTH.max);
+      box.style.width = `${width}px`;
+      box.style.height = `${(image.height * width) / image.width}px`;
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove, true);
+      window.removeEventListener('mouseup', onUp, true);
+      box.classList.remove('resizing');
+      if (width !== image.width) actions.onResizeImage(uid, width);
+      else if (holder) holder.style.overflow = '';
+    };
+    window.addEventListener('mousemove', onMove, true);
+    window.addEventListener('mouseup', onUp, true);
+  });
+  box.append(img, handle);
+  return box;
+}
+
 /** Screen box of a node's own content (without the selection outline drawn around it). */
 function contentRect(node: MindMapNodeInstance | null | undefined) {
   if (!node) return null;
@@ -1367,14 +1528,24 @@ function createNodeContent(node: MindMapNodeInstance, actions: NodeActions): HTM
   const bold = !!node.getData('bold');
   wrap.className = 'mm-node' + (isRoot ? ' root' : '') + (bold ? ' bold' : '');
   if (node.getData('colored')) wrap.style.color = ON_COLOR_TEXT;
-  wrap.dataset.measureKey = `${isRoot ? 'r' : 'n'}|${bold ? 'b' : ''}|${node.getData('hasPreview') ? 1 : 0}|${String(node.getData('text'))}`;
+  const uid = String(node.getData('uid'));
+  const text = String(node.getData('text'));
+  const images = (node.getData('images') as ShownImage[] | undefined) ?? [];
+  const sizes = images.map((i) => `${i.width}x${i.height}`).join();
+  wrap.dataset.measureKey = `${isRoot ? 'r' : 'n'}|${bold ? 'b' : ''}|${node.getData('hasPreview') ? 1 : 0}|${sizes}|${text}`;
+  let row = wrap;
+  if (images.length) {
+    wrap.classList.add('with-image');
+    row = document.createElement('div');
+    row.className = 'mm-node-row';
+    wrap.append(...images.map((i) => createImage(i, uid, actions)), row);
+  }
   const label = document.createElement('span');
-  label.textContent = String(node.getData('text'));
-  wrap.appendChild(label);
+  label.textContent = text;
+  if (text) row.appendChild(label);
   if (node.getData('hasPreview')) {
-    const uid = String(node.getData('uid'));
-    wrap.appendChild(nodeButton('📄', '하위 내용 미리보기', () => onPreview(uid)));
-    wrap.appendChild(nodeButton('▣', '하위 내용을 포함한 프리뷰로 변경', () => onTogglePanel(uid)));
+    row.appendChild(nodeButton('📄', '하위 내용 미리보기', () => onPreview(uid)));
+    row.appendChild(nodeButton('▣', '하위 내용을 포함한 프리뷰로 변경', () => onTogglePanel(uid)));
   }
   return wrap;
 }
@@ -1382,7 +1553,7 @@ function createNodeContent(node: MindMapNodeInstance, actions: NodeActions): HTM
 // ----- style palette ---------------------------------------------------------------------------
 
 /** Must match .mm-palette in styles.css (height: the tallest it gets). */
-const PALETTE_SIZE = { width: 236, height: 210 };
+const PALETTE_SIZE = { width: 236, height: 250 };
 
 /**
  * Color / bold / shape for one node (or its subtree). Every click applies at once
@@ -1391,16 +1562,22 @@ const PALETTE_SIZE = { width: 236, height: 210 };
 function StylePalette({
   style,
   hasChildren,
+  hasImage,
   left,
   top,
   onApply,
+  onImages,
+  onRemoveImage,
   onClose,
 }: {
   style: NodeStyle;
   hasChildren: boolean;
+  hasImage: boolean;
   left: number;
   top: number;
   onApply: (style: NodeStyle, withDescendants: boolean) => void;
+  onImages: (images: DroppedImage[]) => void;
+  onRemoveImage: () => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -1475,6 +1652,25 @@ function StylePalette({
         <button className="mm-chip" onClick={() => onApply({}, withDescendants)}>
           초기화
         </button>
+      </div>
+      <div className="mm-palette-row">
+        <label className="mm-chip mm-file">
+          {hasImage ? '사진 바꾸기' : '사진 넣기'}
+          <input
+            type="file"
+            accept="image/*"
+            multiple={!hasImage}
+            onChange={(e) => {
+              const files = [...(e.target.files ?? [])];
+              if (files.length) onImages(files.map(fromFile));
+            }}
+          />
+        </label>
+        {hasImage && (
+          <button className="mm-chip" onClick={onRemoveImage}>
+            사진 빼기
+          </button>
+        )}
       </div>
       {hasChildren && (
         <label className="mm-palette-check">

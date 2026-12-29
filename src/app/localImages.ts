@@ -15,7 +15,7 @@ export interface ImageBase {
 
 export const ImageBaseContext = createContext<ImageBase>({ docPath: null, rootPath: null });
 
-/** Disk path → object URL (null: could not be read). Kept for the app's lifetime. */
+/** Disk path → object URL. Kept for the app's lifetime. */
 const loaded = new Map<string, Promise<string | null>>();
 
 function loadPath(path: string): Promise<string | null> {
@@ -24,7 +24,11 @@ function loadPath(path: string): Promise<string | null> {
     p = fileSystem
       .readImage(path)
       .then((bytes) => URL.createObjectURL(new Blob([bytes as BlobPart], { type: imageType(path) ?? '' })))
-      .catch(() => null);
+      .catch(() => {
+        // The file may be added later (an image pasted on the mind map): try again then.
+        loaded.delete(path);
+        return null;
+      });
     loaded.set(path, p);
   }
   return p;

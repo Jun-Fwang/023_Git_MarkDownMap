@@ -8,7 +8,7 @@
 
 | 영역 | 사용 기술 |
 | :-- | :-- |
-| 데스크톱 셸 | Tauri 2 (Rust) — 플러그인: `fs`, `persisted-scope`, `dialog`, `opener` · 앱 명령: `read_image`(사진 읽기), `allow_parent_folder`(탐색기 상위 폴더) |
+| 데스크톱 셸 | Tauri 2 (Rust) — 플러그인: `fs`, `persisted-scope`, `dialog`, `opener` · 앱 명령: `read_image`(사진 읽기), `save_image`(md 옆 `images` 폴더에 사진 쓰기), `allow_parent_folder`(탐색기 상위 폴더) |
 | UI | React 19 + TypeScript + Vite |
 | Editor | CodeMirror 6 (`@codemirror/lang-markdown`) |
 | 파싱·렌더링 | unified / remark (`remark-parse`, `remark-gfm`, `remark-rehype`), mdast/hast 유틸 |

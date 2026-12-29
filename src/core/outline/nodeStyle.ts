@@ -1,6 +1,6 @@
 /**
- * Per-node mind-map style, kept in the markdown itself as an HTML comment at the
- * end of the node's line (PRD M-10, decision D-9):
+ * What the mind map keeps about one node, in the markdown itself as an HTML comment at
+ * the end of the node's line (PRD M-10, decision D-9):
  *
  *   ## 기능 <!-- mm:{"bg":"#f28b82","bold":true,"shape":"pill"} -->
  *   - 에디터 <!-- mm:{"bg":"#a7ffeb"} -->
@@ -16,7 +16,11 @@ export interface NodeStyle {
   bg?: string;
   bold?: boolean;
   shape?: NodeShape;
+  /** Shown width of the node's image in CSS pixels (its own size, up to a limit, when absent). */
+  iw?: number;
 }
+
+export const IMAGE_WIDTH = { min: 24, max: 1200 };
 
 const COMMENT = /^<!--\s*mm:([\s\S]*?)\s*-->$/;
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -35,7 +39,7 @@ export function parseStyleComment(html: string): NodeStyle | null {
   return cleanStyle(raw);
 }
 
-/** Keeps only valid fields. */
+/** Keeps only valid fields, in the order they are written to the file. */
 export function cleanStyle(raw: unknown): NodeStyle {
   if (!raw || typeof raw !== 'object') return {};
   const r = raw as Record<string, unknown>;
@@ -45,18 +49,15 @@ export function cleanStyle(raw: unknown): NodeStyle {
   if (typeof r.shape === 'string' && (SHAPES as readonly string[]).includes(r.shape)) {
     style.shape = r.shape as NodeShape;
   }
+  if (typeof r.iw === 'number' && r.iw >= IMAGE_WIDTH.min && r.iw <= IMAGE_WIDTH.max) style.iw = Math.round(r.iw);
   return style;
 }
 
-export const isEmptyStyle = (style: NodeStyle) => !style.bg && !style.bold && !style.shape;
-
-/** The comment for a style (fields in a fixed order), or '' for an empty style. */
+/** The comment for a style, or '' for an empty style. */
 export function styleComment(style: NodeStyle): string {
   const clean = cleanStyle(style);
-  if (isEmptyStyle(clean)) return '';
-  const ordered: NodeStyle = {};
-  if (clean.bg) ordered.bg = clean.bg;
-  if (clean.bold) ordered.bold = true;
-  if (clean.shape) ordered.shape = clean.shape;
-  return `<!-- mm:${JSON.stringify(ordered)} -->`;
+  if (!Object.keys(clean).length) return '';
+  // Typed text must not end the comment (`-->`) or pair up with a backtick in the label.
+  const json = JSON.stringify(clean).replace(/>/g, '\\u003e').replace(/--/g, '-\\u002d').replace(/`/g, '\\u0060');
+  return `<!-- mm:${json} -->`;
 }

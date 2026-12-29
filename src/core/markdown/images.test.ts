@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderBlocks } from './blocks';
-import { findWikiImages, imageType, isRemoteSrc, resolveImagePath } from './images';
+import { findWikiImages, imageType, isRemoteSrc, relativeImageSrc, resolveImagePath } from './images';
 
 describe('resolveImagePath', () => {
   const doc = 'C:\\notes\\기획\\PRD.md';
@@ -50,5 +50,14 @@ describe('wiki image embeds', () => {
   it('renders embeds as images and keeps other text', () => {
     const [p] = renderBlocks('앞 ![[사진.png|200]] 뒤 ![[노트]]\n');
     expect(p.html).toBe('<p>앞 <img src="사진.png" alt="사진.png" data-wiki="" width="200"> 뒤 ![[노트]]</p>');
+  });
+});
+
+describe('relativeImageSrc', () => {
+  it('links an image in the folder of the document, and nothing else', () => {
+    expect(relativeImageSrc('C:\\노트\\images\\a.png', 'c:\\노트\\글.md')).toBe('images/a.png');
+    expect(relativeImageSrc('/d/a.png', '/d/x.md')).toBe('a.png');
+    expect(relativeImageSrc('C:\\사진\\a.png', 'C:\\노트\\글.md')).toBeNull();
+    expect(relativeImageSrc('/d/50%.png', '/d/x.md')).toBeNull();
   });
 });

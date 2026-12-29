@@ -55,6 +55,13 @@ export const tauriFs: FileSystem = {
     return new Uint8Array(await invoke<ArrayBuffer>('read_image', { path }));
   },
 
+  saveImage(docPath, name, bytes) {
+    // The bytes are sent as they are (not as JSON); header values must be ASCII.
+    return invoke<string>('save_image', bytes, {
+      headers: { 'x-doc': encodeURIComponent(docPath), 'x-name': encodeURIComponent(name) },
+    });
+  },
+
   parentFolder(path) {
     return invoke<string | null>('allow_parent_folder', { path });
   },

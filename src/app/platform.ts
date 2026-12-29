@@ -4,7 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { isDesktop } from '../core/fs';
 
-export type FileDropEvent = { type: 'enter' } | { type: 'leave' } | { type: 'drop'; paths: string[] };
+export type FileDropEvent = { type: 'enter' } | { type: 'leave' } | { type: 'drop'; paths: string[]; x: number; y: number };
 
 /**
  * Files/folders dragged in from Windows Explorer (desktop app only). Tauri adds
@@ -16,7 +16,11 @@ export function listenFileDrop(handler: (event: FileDropEvent) => void): () => v
   const unlisten = getCurrentWebview().onDragDropEvent(({ payload }) => {
     if (payload.type === 'enter') handler({ type: 'enter' });
     else if (payload.type === 'leave') handler({ type: 'leave' });
-    else if (payload.type === 'drop') handler({ type: 'drop', paths: payload.paths });
+    else if (payload.type === 'drop') {
+      // Screen pixels → page pixels (display scaling and the window's zoom).
+      const at = payload.position;
+      handler({ type: 'drop', paths: payload.paths, x: at.x / devicePixelRatio, y: at.y / devicePixelRatio });
+    }
   });
   return () => void unlisten.then((fn) => fn());
 }

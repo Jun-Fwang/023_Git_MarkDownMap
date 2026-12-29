@@ -27,6 +27,12 @@ export interface FileSystem {
   /** Bytes of an image file (only image files can be read this way). */
   readImage(path: string): Promise<Uint8Array>;
   /**
+   * Writes a new image into the `images` folder next to a markdown file that is open
+   * (made when missing). An existing file is never replaced: the name gets a number.
+   * Resolves to the file name used.
+   */
+  saveImage(docPath: string, name: string, bytes: Uint8Array): Promise<string>;
+  /**
    * The folder above an open folder, made readable (explorer "up" button);
    * null at the top (drive root).
    */

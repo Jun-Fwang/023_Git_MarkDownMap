@@ -6,6 +6,14 @@ import { parseStyleComment, type NodeStyle } from './nodeStyle';
 /** [start, end) character offsets into the markdown source. */
 export type Range = [number, number];
 
+/** An image at the end of a node's label: `## 제목 ![](images/a.png)`. */
+export interface NodeImage {
+  /** As written in the markdown. */
+  src: string;
+  alt: string;
+  range: Range;
+}
+
 export interface OutlineNode {
   /** Index path from the root ("root", "root/0", "root/0/2"). Stable while the structure is unchanged. */
   id: string;
@@ -18,6 +26,8 @@ export interface OutlineNode {
   titleRange: Range | null;
   /** Just the label text inside the title (no `#`, `-` or `[ ]` syntax). null when the label is empty or virtual. */
   labelRange: Range | null;
+  /** Images after the label text; the mind map draws them inside the node (PRD M-17). */
+  images: NodeImage[];
   /** Mind-map style from an `<!-- mm:... -->` comment at the end of the label (PRD D-9), else null. */
   style: NodeStyle | null;
   /** Source of that comment. */
@@ -147,7 +157,7 @@ function assignIds(node: OutlineNode) {
   });
 }
 
-const NO_LABEL = { labelRange: null, style: null, styleRange: null };
+const NO_LABEL = { labelRange: null, images: [], style: null, styleRange: null };
 
 /** A trailing `<!-- mm:... -->` comment of a label, or null. */
 function styleCommentOf(kids: PhrasingContent[]) {
@@ -157,13 +167,24 @@ function styleCommentOf(kids: PhrasingContent[]) {
   return style ? { style, range: rangeOf(last) } : null;
 }
 
-/**
- * Label range (inline content without the heading/list syntax and without a
- * trailing style comment) and the style comment, if any.
- */
-function labelParts(markdown: string, kids: PhrasingContent[]) {
+/** A label's inline content split into its text and the images and style comment that end it. */
+function splitLabel(kids: PhrasingContent[]) {
   const comment = styleCommentOf(kids);
-  const content = comment ? kids.slice(0, -1) : kids;
+  let end = comment ? kids.length - 1 : kids.length;
+  const images: NodeImage[] = [];
+  for (let i = end - 1; i >= 0; i--) {
+    const kid = kids[i];
+    if (kid.type === 'image') {
+      images.unshift({ src: kid.url, alt: kid.alt ?? '', range: rangeOf(kid) });
+      end = i;
+    } else if (kid.type !== 'text' || kid.value.trim()) break;
+  }
+  return { content: kids.slice(0, end), images, comment };
+}
+
+/** Where the parts of a label are in the source (without the heading/list syntax). */
+function labelParts(markdown: string, kids: PhrasingContent[]) {
+  const { content, images, comment } = splitLabel(kids);
   let labelRange: Range | null = null;
   if (content.length) {
     const start = rangeOf(content[0])[0];
@@ -171,13 +192,12 @@ function labelParts(markdown: string, kids: PhrasingContent[]) {
     while (end > start && /\s/.test(markdown[end - 1])) end--;
     if (end > start) labelRange = [start, end];
   }
-  return { labelRange, style: comment?.style ?? null, styleRange: comment?.range ?? null };
+  return { labelRange, images, style: comment?.style ?? null, styleRange: comment?.range ?? null };
 }
 
-/** One-line label text without markdown syntax or a style comment. */
+/** One-line label text without markdown syntax, the images at its end or a style comment. */
 function inlineTitle(kids: PhrasingContent[]): string {
-  const content = styleCommentOf(kids) ? kids.slice(0, -1) : kids;
-  return oneLine(content.map((k) => toString(k)).join(''));
+  return oneLine(splitLabel(kids).content.map((k) => toString(k)).join(''));
 }
 
 function headingTitle(heading: Heading): string {

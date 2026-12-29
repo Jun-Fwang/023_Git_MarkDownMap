@@ -1,3 +1,4 @@
+import { imageType } from '../markdown/images';
 import { joinPath } from './paths';
 import type { FileSystem, FsEntry } from './types';
 
@@ -62,6 +63,19 @@ export function createMemoryFs(rootName: string, tree: MemoryTree): FileSystem {
       const base64 = typeof node === 'string' ? /^data:[^,]*;base64,(.*)$/.exec(node)?.[1] : undefined;
       if (base64 === undefined) throw new Error(`이미지가 아닙니다: ${path}`);
       return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    },
+    async saveImage(docPath, name, bytes) {
+      const dir = lookup(docPath.slice(0, docPath.lastIndexOf('/')));
+      if (typeof dir !== 'object') throw new Error(`폴더가 없습니다: ${docPath}`);
+      const images = (dir.images ??= {});
+      if (typeof images !== 'object') throw new Error('images 가 폴더가 아닙니다');
+      const dot = name.lastIndexOf('.');
+      let free = name;
+      for (let n = 2; free in images; n++) free = `${name.slice(0, dot)}-${n}${name.slice(dot)}`;
+      let binary = '';
+      for (const b of bytes) binary += String.fromCharCode(b);
+      images[free] = `data:${imageType(name) ?? ''};base64,${btoa(binary)}`;
+      return free;
     },
     async parentFolder(path) {
       const parent = path.replace(/\/[^/]*$/, '');
