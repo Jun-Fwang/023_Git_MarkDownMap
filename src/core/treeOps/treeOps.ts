@@ -14,6 +14,7 @@
  * - Next to a heading → a heading at that heading's level.
  */
 import { freeGroupName, GROUP_KINDS, groupsOf, withoutGroup, type GroupKind } from '../outline/groups';
+import { stylesForCopy } from '../outline/links';
 import { styleComment, type NodeStyle } from '../outline/nodeStyle';
 import { allNodes, buildOutline, type OutlineNode, type Range } from '../outline/outline';
 
@@ -250,7 +251,8 @@ export function shiftNode(text: string, root: OutlineNode, id: string, by: -1 | 
 export function duplicateNode(text: string, root: OutlineNode, id: string): TreeOpResult | null {
   const node = findById(root, id);
   if (!node || node.kind === 'root') return null;
-  return insertCopy(text, placeNextTo(text, node, 'after'), text, node);
+  const { source, tree } = readyToCopy(root, text, root, [id]);
+  return insertCopy(text, placeNextTo(text, node, 'after'), source, findById(tree, id)!);
 }
 
 /** Markdown of nodes with everything under them, for the clipboard. Nodes inside another listed node are not repeated. */
@@ -318,6 +320,13 @@ export function pasteNodes(text: string, root: OutlineNode, parentId: string, cl
     source = bare.text;
     tree = buildOutline(source, '');
   }
+  const copied = tree.depth === 0 ? tree.children : [tree];
+  ({ source, tree } = readyToCopy(
+    root,
+    source,
+    tree,
+    copied.map((n) => n.id),
+  ));
   let next = text;
   let focus = -1;
   for (const node of tree.depth === 0 ? tree.children : [tree]) {
@@ -329,6 +338,20 @@ export function pasteNodes(text: string, root: OutlineNode, parentId: string, cl
     if (focus < 0) focus = result.focus;
   }
   return focus < 0 ? null : finish(text, next, focus);
+}
+
+/** The source of nodes to copy, with keys of their own and without places set by hand. */
+function readyToCopy(document: OutlineNode, source: string, tree: OutlineNode, ids: string[]) {
+  const nodes = ids.map((id) => findById(tree, id)!);
+  const restyle = stylesForCopy(document, nodes);
+  const all = nodes.flatMap((n) => allNodes(n)).filter((n) => n.style);
+  const result = changeStyles(
+    source,
+    tree,
+    all.map((n) => n.id),
+    (style, n) => restyle(ids.includes(n.id) ? { ...style, pos: undefined } : style),
+  );
+  return result ? { source: result.text, tree: buildOutline(result.text, tree.title) } : { source, tree };
 }
 
 /** Two operations as one edit (one undo step): `second` gets the text, outline and focus `first` leaves. */
@@ -384,7 +407,7 @@ export function moveNodes(text: string, root: OutlineNode, ids: string[], target
   const moving = topmost(root, ids).filter((n) => n.kind !== 'root' && n.id !== target.targetId);
   const targetNode = findById(root, target.targetId);
   if (!targetNode || moving.some((n) => isDescendant(n, targetNode))) return null;
-  const grouped = moving.some((n) => n.style?.sum || n.style?.frame);
+  const grouped = moving.some((n) => n.style?.sum || n.style?.frame || n.style?.pos);
   if (!moving.length || (target.kind !== 'child' && targetNode.kind === 'root')) return null;
   if (moving.length === 1 && !grouped) return moveOne(text, root, moving[0].id, target);
 
@@ -411,27 +434,37 @@ export function moveNodes(text: string, root: OutlineNode, ids: string[], target
     (findParent(root, n.id)?.children ?? []).filter((c) => c.style?.[kind] && c.style[kind] === n.style?.[kind]);
   const landed = moving.map((_, i) => marks.find(outline, i)!);
   if (landed.includes(undefined!)) return null;
+  // Moved by hand from the place it had under its old parent: that means nothing under a new one.
+  const atNewPlace = (style: NodeStyle, n: OutlineNode): NodeStyle => {
+    const old = moving[landed.indexOf(n)];
+    const newParent = target.kind === 'child' ? targetNode : findParent(root, targetNode.id);
+    const sameParent = findParent(root, old.id) === newParent;
+    return sameParent ? style : { ...style, pos: undefined };
+  };
   const settled = changeStyles(
     now,
     outline,
     landed.map((n) => n.id),
-    (style, n) =>
-      GROUP_KINDS.reduce((s, kind) => {
-        const name = s[kind];
-        if (!name) return s;
-        const siblings = findParent(outline, n.id)!.children;
-        const stayed = siblings.filter((c) => c.style?.[kind] === name && !landed.includes(c));
-        const wasWhole = membersBefore(moving[landed.indexOf(n)], kind).every((m) => moving.includes(m));
-        if (wasWhole && !stayed.length) return s;
-        // Next to a member, directly or through others that moved along.
-        const at = siblings.indexOf(n);
-        for (const step of [-1, 1]) {
-          for (let i = at + step; siblings[i]?.style?.[kind] === name; i += step) {
-            if (stayed.includes(siblings[i])) return s;
+    (own, n) =>
+      GROUP_KINDS.reduce(
+        (s, kind) => {
+          const name = s[kind];
+          if (!name) return s;
+          const siblings = findParent(outline, n.id)!.children;
+          const stayed = siblings.filter((c) => c.style?.[kind] === name && !landed.includes(c));
+          const wasWhole = membersBefore(moving[landed.indexOf(n)], kind).every((m) => moving.includes(m));
+          if (wasWhole && !stayed.length) return s;
+          // Next to a member, directly or through others that moved along.
+          const at = siblings.indexOf(n);
+          for (const step of [-1, 1]) {
+            for (let i = at + step; siblings[i]?.style?.[kind] === name; i += step) {
+              if (stayed.includes(siblings[i])) return s;
+            }
           }
-        }
-        return withoutGroup(s, kind);
-      }, style),
+          return withoutGroup(s, kind);
+        },
+        atNewPlace(own, n),
+      ),
   );
   if (settled) {
     now = settled.text;
@@ -1112,7 +1145,7 @@ function findParent(root: OutlineNode, id: string): OutlineNode | undefined {
 }
 
 /** The listed nodes in document order, without those inside another listed one. */
-function topmost(root: OutlineNode, ids: string[]): OutlineNode[] {
+export function topmost(root: OutlineNode, ids: string[]): OutlineNode[] {
   // Drawn over the root too, a selection still means the nodes.
   const wanted = new Set(ids.length > 1 ? ids.filter((id) => id !== root.id) : ids);
   const walk = (n: OutlineNode): OutlineNode[] => (wanted.has(n.id) ? [n] : n.children.flatMap(walk));

@@ -2,7 +2,9 @@ import type { MindMapNodeInstance } from 'simple-mind-map';
 import CatalogOrganization from 'simple-mind-map/src/layouts/CatalogOrganization.js';
 import LogicalStructure from 'simple-mind-map/src/layouts/LogicalStructure.js';
 import MindMapLayout from 'simple-mind-map/src/layouts/MindMap.js';
+import OrganizationStructure from 'simple-mind-map/src/layouts/OrganizationStructure.js';
 import type { Group } from '../../core/outline/groups';
+import type { Offset } from '../../core/outline/nodeStyle';
 
 /**
  * Room for summaries and frames (PRD M-18). The library places a summary beside the plain
@@ -264,4 +266,33 @@ function moveDown(node: LayoutNode, by: number) {
   if (!by) return;
   node.top += by;
   node.children.forEach((c) => moveDown(c, by));
+}
+
+// ----- places set by hand (PRD M-15) ----------------------------------------------------------
+
+function move(node: LayoutNode, [x, y]: Offset) {
+  node.left += x;
+  node.top += y;
+  node.children.forEach((c) => move(c, [x, y]));
+}
+
+function moveByHand(node: LayoutNode) {
+  for (const child of node.children) {
+    const by = child.getData('offset') as Offset | undefined;
+    if (by) move(child, by);
+    moveByHand(child);
+  }
+}
+
+/** Nodes moved by hand stand that far from where the layout has just put them, with all under them. */
+for (const proto of [LogicalStructure, MindMapLayout, OrganizationStructure, CatalogOrganization].map(
+  (l) => l.prototype as Layout,
+)) {
+  const doLayout = proto.doLayout;
+  proto.doLayout = function (callback) {
+    doLayout.call(this, (root) => {
+      if (root) moveByHand(root);
+      callback(root);
+    });
+  };
 }

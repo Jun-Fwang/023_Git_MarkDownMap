@@ -72,9 +72,12 @@ function createFrame(frame: Group, box: Box, activeId: string | null, actions: F
   return g;
 }
 
-/** Marks the selected frame without drawing the others again. */
+/** Marks the selected frame or relationship line without drawing the others again. */
 export function markFrame(map: MindMap, activeId: string | null) {
   for (const g of map.draw.node.querySelectorAll<SVGGElement>('.mm-frame')) {
     g.classList.toggle('active', g.dataset.group === activeId);
+  }
+  for (const g of map.draw.node.querySelectorAll<SVGGElement>('.mm-link')) {
+    g.classList.toggle('active', g.dataset.link === activeId);
   }
 }

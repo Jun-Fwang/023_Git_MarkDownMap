@@ -34,7 +34,7 @@
     │   ├── ShortcutsDialog.tsx  # 도움말 > 단축키 보기 (F1, PRD C-19)
     │   ├── TabBar.tsx           # 파일 탭 (전환·닫기·순서 이동·분할, + 새 탭)
     │   ├── explorer/            # 탐색기 사이드바, 폭 조절
-    │   ├── modes/               # EditorView / PreviewView(BlockEditor·BlockMenu·tableEditing·milkdownColor 글자 색·줄바꿈·PreviewFind 찾기/바꾸기) / MindMapView, 테마·제스처
+    │   ├── modes/               # EditorView / PreviewView(BlockEditor·BlockMenu·tableEditing·milkdownColor 글자 색·줄바꿈·PreviewFind 찾기/바꾸기) / MindMapView(mapLayout 배치·위치 옮기기·mapFrames 테두리·mapLinks 관계선·mapImage PNG·nodeImages/imageDrop 사진·nodeMarks 마커), 테마·제스처
     │   ├── ViewErrorBoundary.tsx # Preview·MindMap 그리기 오류를 그 자리에서 보여 주기 (창 전체가 비지 않게)
     │   ├── localImages.ts       # md 옆 사진을 디스크에서 읽어 보여 주기 (PRD P-16)
     │   ├── updater.ts           # 시작 후 GitHub Releases에서 새 버전 확인 → 업데이트 묻기 (PRD C-14)
@@ -44,7 +44,7 @@
     │   ├── explorer/            # 항목 정렬·필터
     │   ├── markdown/            # 파싱, 렌더링, 블록 분할, 콜아웃, 표 셀·행·열 편집, 굵게 토글(bold), `<br>` 줄바꿈(lineBreak), 글자 색 span(textColor), 편집기용 색 span·`<br>` 트리 변환(colorTree), 셀 서식 그대로 편집(richCell), 굵게·기울임이 굵게·기울임으로 읽히게 쓰기(attention), 셀 범위 복사 TSV·HTML(tableClipboard), Preview 찾기/바꾸기 원문 위치(findReplace), 사진 경로, HTML → 마크다운
     │   ├── outline/             # 마크다운 → OutlineTree, 접기, 탐색, 노드 스타일 주석
-    │   ├── treeOps/             # 트리 조작 → 원문 텍스트 변경
+    │   ├── treeOps/             # 트리 조작 → 원문 텍스트 변경 (nodeExtras: 관계선·위치)
     │   └── zoom.ts              # 화면 확대·축소 단계, 키 판별 (PRD C-18)
     └── types/
 ```

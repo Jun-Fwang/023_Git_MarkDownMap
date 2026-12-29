@@ -39,7 +39,8 @@ test('the palette closes when a key moves its node, so it cannot colour another 
   await expect(page.locator('.mm-palette')).toBeVisible();
   await page.getByRole('button', { name: '노랑' }).click();
   await expect(page.locator('.mm-palette')).toBeVisible();
-  await click(page, '나');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.mm-palette')).toHaveCount(0);
   await node(page, '나').click({ button: 'right', position: { x: 10, y: 10 } });
   await page.keyboard.press('Alt+ArrowUp');
   await expect(page.locator('.mm-palette')).toHaveCount(0);

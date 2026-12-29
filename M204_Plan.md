@@ -210,7 +210,7 @@ interface OutlineNode {
 - 탐색기 우클릭 → 새 파일 (PRD C-10): `FileSystem.exists()` 추가 (데스크톱 권한 `fs:allow-exists`), 이름 검사 `normalizeNewFileName`
 - 마인드맵 `Shift+Enter` = 하위 노드 추가 (M-5). 클릭 직후 키가 무시되던 문제 수정: 라이브러리가 선택 이벤트를 타이머로 늦게 보내므로 키 처리에서 라이브러리의 현재 선택 목록(`activeNodeList`)을 바로 읽음
 - 노드 색/스타일 + 테마 3종 (M-10, D-9): 위 "노드 스타일 주석"
-- 노드 자유 배치 (M-15): [검토 문서](docs/review-node-free-drag.md)만 작성, 결정 대기
+- 노드 자유 배치 (M-15): [검토 문서](docs/review-node-free-drag.md) 작성 → 2026-12-30 구현
 - **완료 기준:** 단위 테스트 + E2E(`explorer-new-file`, `mindmap-keys`, `mindmap-style`)
 - **2차 (UPDATE_NEEDS 다시 작성):**
   - 프리뷰 패널을 옆으로 늘리면 노드 상자만 커지고 내용은 그대로이던 문제 (M-14): 원인은 simple-mind-map이 기본으로 켜 두는 노드 폭 조절 손잡이(노드 양옆의 보이지 않는 4px 띠). 이 손잡이는 `customTextWidth`만 바꾸고 직접 만든 노드 HTML은 다시 그리지 않음 → `enableDragModifyNodeWidth: false`. 대신 패널에 오른쪽·아래 가장자리 손잡이 추가(모서리와 같은 로직, 방향만 다름), 끄는 동안 선택 테두리도 같이 늘림, 다시 그린 뒤 패널의 화면 위치를 그대로 두도록 뷰를 이동(왼쪽 가지에서 튀던 문제)
@@ -220,7 +220,7 @@ interface OutlineNode {
 
 ### 이후 (v1.x)
 - 타임라인·피시본 레이아웃, 마인드맵 이미지 내보내기
-- 노드 자유 배치(M-15) — 검토 문서의 결정 사항이 정해지면
+- ✅ 노드 자유 배치(M-15) — 2026-12-30 구현
 - 블록 드래그 이동(P-7), KaTeX/Mermaid(P-8)
 - 파일 변경 감지, `.xmind` 가져오기 → 이후 내보내기 (PRD D-7)
 
