@@ -3,7 +3,16 @@ import { linksOf } from '../outline/links';
 import { cleanStyle, parseStyleComment, styleComment, toggleMark } from '../outline/nodeStyle';
 import { allNodes, buildOutline } from '../outline/outline';
 import { addLink, changeLink, offsetNodes, resetOffsets } from './nodeExtras';
-import { copyNodes, deleteNode, duplicateNode, moveNode, pasteNodes, renameNode, shiftNode } from './treeOps';
+import {
+  addParent,
+  copyNodes,
+  deleteNode,
+  duplicateNode,
+  moveNode,
+  pasteNodes,
+  renameNode,
+  shiftNode,
+} from './treeOps';
 
 const outline = (md: string) => buildOutline(md, 'FILE');
 const find = (md: string, title: string) => allNodes(outline(md)).find((n) => n.title === title)!;
@@ -58,10 +67,29 @@ describe('relationship lines', () => {
 
     const clip = copyNodes(md, outline(md), [id(md, '다')]);
     const rest = deleteNode(md, outline(md), id(md, '다'))!.text;
-    expect(lines(pasteNodes(rest, outline(rest), id(rest, '나'), clip)!.text)).toEqual(['가→가1', '가1→다']);
+    expect(lines(pasteNodes(rest, outline(rest), id(rest, '나'), clip, true)!.text)).toEqual(['가→가1', '가1→다']);
     const clip2 = copyNodes(md, outline(md), [id(md, '가1')]);
     const rest2 = deleteNode(md, outline(md), id(md, '가1'))!.text;
-    expect(lines(pasteNodes(rest2, outline(rest2), id(rest2, '나'), clip2)!.text)).toEqual(['가→가1', '가1→다']);
+    expect(lines(pasteNodes(rest2, outline(rest2), id(rest2, '나'), clip2, true)!.text)).toEqual(['가→가1', '가1→다']);
+  });
+
+  it('a cut node gets its line back beside another line to the same node', () => {
+    const md = link(link(MD, '가1', '다'), '나', '다');
+    const clip = copyNodes(md, outline(md), [id(md, '가1')]);
+    const rest = deleteNode(md, outline(md), id(md, '가1'))!.text;
+    expect(lines(pasteNodes(rest, outline(rest), id(rest, '나'), clip, true)!.text).sort()).toEqual([
+      '가1→다',
+      '나→다',
+    ]);
+  });
+
+  it('nodes from another document keep only the lines among them', () => {
+    const a = link(link('- 묶음\n  - 가\n  - 나\n  - 다\n- 밖\n', '가', '나'), '가', '다');
+    const withOut = link(a, '나', '밖');
+    const clip = copyNodes(withOut, outline(withOut), [id(withOut, '묶음')]);
+    // The other document has n1, and a line to a node that is gone.
+    const b = '- 라 <!-- mm:{"key":"n1"} -->\n- 마 <!-- mm:{"links":[{"to":"n3"},{"to":"n2"}]} -->\n- 바\n';
+    expect(lines(pasteNodes(b, outline(b), id(b, '바'), clip)!.text)).toEqual(['가→나', '가→다']);
   });
 });
 
@@ -76,6 +104,11 @@ describe('places set by hand', () => {
     md = resetOffsets(md, outline(md), [id(md, '가')], 'mindMap')!.text;
     expect(at(md, '가')).toEqual({ logicalStructure: [1, 2] });
     expect(resetOffsets(md, outline(md), [id(md, '가')], 'logicalStructure')!.text).toBe(MD);
+  });
+  it('go to a parent put in between', () => {
+    const md = offsetNodes(MD, outline(MD), [id(MD, '나')], 'mindMap', [30, 0])!.text;
+    const next = addParent(md, outline(md), id(md, '나'), '사이')!.text;
+    expect([at(next, '사이'), at(next, '나')]).toEqual([{ mindMap: [30, 0] }, undefined]);
   });
   it('stay among siblings and go under a new parent or in a copy', () => {
     const md = offsetNodes(MD, outline(MD), [id(MD, '나')], 'mindMap', [30, 0])!.text;
@@ -101,6 +134,9 @@ describe('markers and notes', () => {
     expect(parseStyleComment(comment)).toEqual({ note });
     const md = `- 가 ${comment}\n  - 나\n`;
     expect(outline(md).children[0]).toMatchObject({ title: '가', style: { note }, children: [{ title: '나' }] });
+  });
+  it('control characters, which a picture file cannot hold, are dropped', () => {
+    expect(cleanStyle({ note: 'a\u0001b\n\tc', sum: 'x\u0002y' })).toEqual({ sum: 'x y', note: 'ab\n\tc' });
   });
   it('bad values are left out', () => {
     expect(

@@ -45,22 +45,29 @@ export function freeKey(root: OutlineNode, taken = usedKeys(root)): string {
 }
 
 /**
- * Styles for a copy of nodes going into a document: keys that are taken there change, lines
- * inside the copy follow, and a line the original still has is not drawn twice.
+ * Styles for a copy of nodes going into a document; lines inside the copy stay. In the
+ * document it was taken from, a cut node also gets back its lines to and from other nodes,
+ * and a line the original still has is not drawn twice. Another document has keys of its
+ * own (`n1` there is some other node): every key changes and lines that leave the copy go.
  */
-export function stylesForCopy(document: OutlineNode, copied: OutlineNode[]): (style: NodeStyle) => NodeStyle {
-  const taken = usedKeys(document);
-  const there = new Set(allNodes(document).flatMap((n) => n.style?.key ?? []));
-  const drawn = new Set(linksOf(document).map((l) => `${l.key} ${l.text}`));
+export function stylesForCopy(
+  document: OutlineNode,
+  copied: OutlineNode[],
+  sameDocument: boolean,
+): (style: NodeStyle, node: OutlineNode) => NodeStyle {
+  const nodes = allNodes(document);
+  const there = new Set(nodes.flatMap((n) => n.style?.key ?? []));
   const own = copied.flatMap((n) => allNodes(n)).flatMap((n) => n.style?.key ?? []);
-  // After cutting, the key is only left in lines to the node: it takes them up again.
-  const renamed = new Map(own.map((key) => [key, there.has(key) ? freeKey(document, taken) : key]));
-  return (style) => {
+  const kept = new Set(sameDocument ? own.filter((key) => !there.has(key)) : []);
+  const taken = new Set([...usedKeys(document), ...kept]);
+  const renamed = new Map(own.map((key) => [key, kept.has(key) ? key : freeKey(document, taken)]));
+  const drawn = new Set(nodes.flatMap((n) => (n.style?.links ?? []).map((l) => `${l.to} ${n.title}`)));
+  return (style, node) => {
     if (!style.key && !style.links) return style;
     const links = style.links?.flatMap((l) => {
       const to = renamed.get(l.to);
       if (to) return [{ ...l, to }];
-      return drawn.has(`${l.to} ${l.text ?? ''}`) ? [] : [l];
+      return sameDocument && !drawn.has(`${l.to} ${node.title}`) ? [l] : [];
     });
     return { ...style, key: style.key && renamed.get(style.key), links };
   };

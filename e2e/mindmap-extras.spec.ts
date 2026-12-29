@@ -139,6 +139,90 @@ test('Alt+drag moves only the place of a node with what hangs on it, at any zoom
   expect(await source(page)).toBe(MD);
 });
 
+test('a line started from the toolbar is finished with the keys, also after its node moved', async ({ page }) => {
+  await openMap(page);
+  await click(page, '나');
+  await page.getByRole('button', { name: '관계선' }).click();
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(page.locator('.mindmap-hint')).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(active(page)).toHaveText(/가/);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.mm-link')).toHaveCount(1);
+  expect(await source(page)).toBe(
+    '# 뿌리\n\n- 나 <!-- mm:{"links":[{"to":"n1"}]} -->\n- 가 <!-- mm:{"key":"n1"} -->\n  - 가1\n- 다\n',
+  );
+});
+
+test('the note box keeps its undo and keys to itself; a click on a node goes there', async ({ page }) => {
+  await openMap(page);
+  await click(page, '다');
+  await page.keyboard.press('Control+1');
+  await expect(page.locator('g.smm-node .mm-mark')).toHaveCount(1);
+  await page.keyboard.press('F4');
+  const note = page.getByRole('textbox', { name: '메모' });
+  await expect(note).toBeFocused();
+  await page.keyboard.press('Control+z');
+  await page.keyboard.type('abc');
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Control+z');
+  await expect(page.locator('g.smm-node .mm-mark')).toHaveCount(1);
+  await note.fill('메모');
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Delete');
+  await expect(note).toHaveValue('메모');
+  await click(page, '나');
+  await page.keyboard.press('Delete');
+  await expect(node(page, '나')).toHaveCount(0);
+  expect(await source(page)).toBe('# 뿌리\n\n- 가\n  - 가1\n- 다 <!-- mm:{"marks":["p1"],"note":"메모"} -->\n');
+});
+
+test('after an unchanged note the next letter starts the name box', async ({ page }) => {
+  await openMap(page);
+  await click(page, '나');
+  await page.keyboard.press('F4');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-key-catcher]')).toBeFocused();
+});
+
+test('Alt let go just before the button still moves only the place', async ({ page }) => {
+  await openMap(page);
+  const [a, b] = [(await node(page, '나').boundingBox())!, (await node(page, '가').boundingBox())!];
+  await page.mouse.move(a.x + 8, a.y + 8);
+  await page.keyboard.down('Alt');
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 8 });
+  await page.keyboard.up('Alt');
+  await page.mouse.up();
+  await expect(page.getByRole('button', { name: '자동 정렬' })).toBeVisible();
+  expect((await source(page)).replace(/ <!--.*?-->/g, '')).toBe(MD);
+});
+
+for (const layout of ['논리 구조', '조직도', '목록']) {
+  test(`Alt+drag moves a node and its children by the same distance: ${layout}`, async ({ page }) => {
+    await openMap(page);
+    await page.locator('.mindmap-toolbar select').first().selectOption({ label: layout });
+    await page.waitForTimeout(600);
+    const at = async (title: string) => (await node(page, title).boundingBox())!;
+    const [a, a1, b] = [await at('가'), await at('가1'), await at('나')];
+    await page.mouse.move(a.x + 8, a.y + 8);
+    await page.keyboard.down('Alt');
+    await page.mouse.down();
+    await page.mouse.move(a.x + 48, a.y + 68, { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.up('Alt');
+    await page.waitForTimeout(600);
+    const [c, c1, d] = [await at('가'), await at('가1'), await at('나')];
+    for (const [now, then, dx, dy] of [
+      [c, a, 40, 60],
+      [c1, a1, 40, 60],
+      [d, b, 0, 0],
+    ] as const) {
+      expect(Math.abs(now.x - then.x - dx)).toBeLessThan(3);
+      expect(Math.abs(now.y - then.y - dy)).toBeLessThan(3);
+    }
+  });
+}
+
 test('lines, markers and notes are in the PNG', async ({ page }) => {
   await openMap(
     page,

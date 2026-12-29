@@ -96,7 +96,12 @@ export function parseStyleComment(html: string): NodeStyle | null {
 
 /** One line of typed text, or undefined when there is none. */
 const line = (value: unknown) =>
-  (typeof value === 'string' && value.replace(/\s+/g, ' ').trim().slice(0, 200)) || undefined;
+  (typeof value === 'string' &&
+    value
+      .replace(/[\s\p{Cc}]+/gu, ' ')
+      .trim()
+      .slice(0, 200)) ||
+  undefined;
 
 /** Keeps only valid fields, in the order they are written to the file. */
 export function cleanStyle(raw: unknown): NodeStyle {
@@ -122,7 +127,11 @@ export function cleanStyle(raw: unknown): NodeStyle {
     if (marks.length) style.marks = marks;
   }
   if (typeof r.note === 'string') {
-    const note = r.note.replace(/\r\n?/g, '\n').trim().slice(0, NOTE_MAX);
+    const note = r.note
+      .replace(/\r\n?/g, '\n')
+      .replace(/(?![\n\t])\p{Cc}/gu, '')
+      .trim()
+      .slice(0, NOTE_MAX);
     if (note) style.note = note;
   }
   if (r.pos && typeof r.pos === 'object') {

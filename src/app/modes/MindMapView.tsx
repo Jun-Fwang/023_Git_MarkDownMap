@@ -114,6 +114,9 @@ const NEW_TOPIC = '새 주제';
 const SHORTCUTS =
   '클릭: 선택 · 빈 곳에서 끌기/Ctrl+클릭/Shift+클릭: 여러 노드 선택 · 끌기: 옮기기 · Ctrl+]: 요약으로 묶기 · Ctrl+Shift+B: 테두리로 묶기 · 우클릭 드래그: 화면 이동 · 휠: 확대/축소 · Tab: 하위 주제 · Enter/Shift+Enter: 아래/위에 주제 · Ctrl+Enter: 상위 주제 · 바로 글자 치기/F2/더블클릭: 이름 바꾸기 · Alt+↑↓: 순서 · Ctrl+C/X/V/D: 복사/잘라내기/붙여넣기/복제 · 사진: Ctrl+V 또는 끌어다 놓기 · Ctrl+/: 접기 · 노드 우클릭 또는 🎨: 색/스타일 · Delete: 삭제 · 방향키: 이동 · Ctrl+1~5: 우선순위 · F4: 메모 · Ctrl+Shift+L: 관계선 · Alt+끌기: 위치만 옮기기 · Ctrl+Z: 실행 취소';
 
+/** What was last copied or cut in a map, and the document it came from. */
+let lastClip: { text: string; from: MindMapViewState } | null = null;
+
 /** Whether an id is a frame's or a relationship line's: the library knows nothing of those. */
 const ownDrawing = (id: string) => parseGroupId(id)?.kind === 'frame' || !!parseLinkId(id);
 
@@ -428,7 +431,7 @@ export function MindMapView({
   /** The node whose note is open. */
   const [note, setNote] = useState<{ key: string; left: number; top: number } | null>(null);
   const noteHandle = useRef<{ save: () => void } | null>(null);
-  /** Node a relationship line is being drawn from: the next node clicked is its end. */
+  /** Stable key of the node a relationship line is being drawn from: the next node clicked is its end. */
   const [linking, setLinking] = useState<string | null>(null);
   const linkingRef = useRef<string | null>(null);
   const finishLinkRef = useRef<(toId: string) => void>(() => {});
@@ -823,7 +826,8 @@ export function MindMapView({
       onReleaseCapture = (e) => {
         byHand.current = null;
         if (!drag.isDragging) return;
-        if (e.altKey && pressedAt.current) {
+        // Alt may be let go of a moment before the button.
+        if ((e.altKey || altDown) && pressedAt.current) {
           noTarget();
           byHand.current = { from: pressedAt.current, to: canvasPoint(m, e) };
         } else checkNow();
@@ -1212,19 +1216,24 @@ export function MindMapView({
   /** Starts a line at the selected node; between two selected nodes it is drawn at once. */
   const startLink = useCallback(
     (ids: string[]) => {
-      const { nodesById } = latest.current;
+      const { nodesById, keys } = latest.current;
       const from = ids.filter((id) => nodesById.has(id));
       if (!from.length) return;
       if (!canHoldStyle(nodesById.get(from[0])!)) return onNotice('이름이 없는 노드에는 관계선을 그을 수 없습니다');
-      linkingRef.current = from[0];
-      setLinking(from[0]);
+      linkingRef.current = keys.get(from[0])!;
+      setLinking(linkingRef.current);
       if (from.length === 2) finishLinkRef.current(from[1]);
+      // From a button, which goes on to have the focus: the arrow keys and Enter are the map's.
+      else {
+        catchKeys();
+        setTimeout(catchKeys); // and once the palette it was chosen in is gone
+      }
     },
-    [onNotice],
+    [onNotice, catchKeys],
   );
   /** Ends the line at a node; '' calls it off. */
   const finishLink = (toId: string) => {
-    const from = linkingRef.current;
+    const from = [...keys].find(([, key]) => key === linkingRef.current)?.[0];
     linkingRef.current = null;
     setLinking(null);
     const to = nodesById.get(toId);
@@ -1240,9 +1249,14 @@ export function MindMapView({
     const key = keys.get(id);
     if (!node || key === undefined) return;
     if (!canHoldStyle(node)) return onNotice('이름이 없는 노드에는 메모를 쓸 수 없습니다');
-    const r = nodeRect(id);
-    if (!r) return;
+    const r = redrawing.current ? null : nodeRect(id);
+    if (!r) {
+      // Right after an edit the map is still being drawn: the note opens when it is there.
+      if (redrawing.current) setTimeout(() => openNoteRef.current(id), 30);
+      return;
+    }
     setPalette(null);
+    pressed.current = id; // until the mouse is used, closing the note leaves this node selected
     setNote({
       key,
       left: Math.max(8, Math.min(r.left, r.box.width - NOTE_SIZE.width - 8)),
@@ -1365,7 +1379,7 @@ export function MindMapView({
       if (e.isComposing || e.metaKey || isTextInput(e.target)) return;
       if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt') return;
       // A panel open over the window owns the keyboard (Esc closes it there).
-      if (fullscreenRef.current || !isFocusedPane() || dialogOpen()) return;
+      if (fullscreenRef.current || !isFocusedPane() || dialogOpen() || noteHandle.current) return;
       // A focused button or menu keeps the keys that work it.
       if (/^(Enter|Tab| |Arrow.*)$/.test(e.key) && onControl(e.target, mapElRef.current)) return;
       if (e.key === 'Escape' && dragRef.current?.isDragging) {
@@ -1536,6 +1550,8 @@ export function MindMapView({
           pending.current = { id: target, rename: false };
           panels.current.delete(key);
           redraw();
+        } else if (redrawing.current) {
+          pending.current = { id: target, rename: false }; // selected once the map is there
         } else {
           selectNode(target, true);
         }
@@ -1599,7 +1615,9 @@ export function MindMapView({
       if (!ids.length || !e.clipboardData) return;
       const { text, outline } = latest.current;
       e.preventDefault();
-      e.clipboardData.setData('text/plain', copyNodes(text, outline, ids));
+      const clip = copyNodes(text, outline, ids);
+      lastClip = { text: clip, from: viewState };
+      e.clipboardData.setData('text/plain', clip);
       if (e.type === 'cut') apply(deleteNodes(text, outline, ids));
     };
     const onPaste = (e: ClipboardEvent) => {
@@ -1612,7 +1630,8 @@ export function MindMapView({
       // Office apps put a picture of the text next to it: text wins.
       const images = clip.trim() ? [] : imageFiles(e.clipboardData);
       if (images.length) return insertImagesSafely(id, images);
-      const result = pasteNodes(text, outline, id, clip);
+      const same = lastClip?.from === viewState && lastClip.text === clip.replace(/\r\n/g, '\n');
+      const result = pasteNodes(text, outline, id, clip, same);
       if (!result) return;
       reveal(id);
       apply(result);
@@ -1625,10 +1644,9 @@ export function MindMapView({
       window.removeEventListener('cut', onCopy);
       window.removeEventListener('paste', onPaste);
     };
-  }, [apply, isFocusedPane, selectedNodes, reveal, insertImagesSafely]);
+  }, [apply, isFocusedPane, selectedNodes, reveal, insertImagesSafely, viewState]);
 
   useEffect(() => {
-    const el = canvasRef.current!;
     const onDown = (e: MouseEvent) => {
       if (e.button === 2) beforeRightClick.current = selectedNodes();
       const at = e.target as Element;
@@ -1642,8 +1660,9 @@ export function MindMapView({
       const hit = el && [...drawnNodes(map)].find(([, n]) => n.group?.node === el);
       pressed.current = frame?.dataset.group ?? frame?.dataset.link ?? hit?.[0] ?? null;
     };
-    el.addEventListener('mousedown', onDown, true);
-    return () => el.removeEventListener('mousedown', onDown, true);
+    // On the window, before the listener of an open note: that saves, which clears the map.
+    window.addEventListener('mousedown', onDown, true);
+    return () => window.removeEventListener('mousedown', onDown, true);
   }, [selectedNodes]);
 
   // Image files dropped on the map: into the node under the pointer, else the selected one.
@@ -1808,9 +1827,20 @@ export function MindMapView({
           left={note.left}
           top={note.top}
           onSave={saveNote}
-          onClose={() => {
+          onClose={(byMouse) => {
+            const saved = redrawing.current;
             setNote(null);
-            selectNode(noteNode.id, false);
+            if (!byMouse) selectNode(noteNode.id, false);
+            // Once the press has reached the map and the note is gone. The map drawn again
+            // has other elements, so the library may never see a click on what was pressed.
+            setTimeout(() => {
+              if (byMouse && saved) {
+                if (redrawing.current) leaveFor(pressed.current);
+                else if (pressed.current) selectNode(pressed.current, false);
+                else mapRef.current?.execCommand('CLEAR_ACTIVE_NODE');
+              }
+              catchKeys();
+            });
           }}
           handle={noteHandle}
         />
@@ -2603,7 +2633,7 @@ function NotePopup({
   left: number;
   top: number;
   onSave: (value: string) => void;
-  onClose: () => void;
+  onClose: (byMouse: boolean) => void;
   handle: Ref<{ save: () => void }>;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -2612,14 +2642,22 @@ function NotePopup({
     if (value.trim() !== initial.trim()) onSave(value);
   };
   useImperativeHandle(handle, () => ({ save }));
-  const close = () => {
+  const close = (byMouse = false) => {
     save();
-    onClose();
+    onClose(byMouse);
   };
   useEffect(() => {
     const el = ref.current!;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
+    // With nothing left to undo here, the browser's undo would go on in the document behind.
+    const onBeforeInput = (e: InputEvent) => {
+      if (!e.inputType.startsWith('history') || e.target === el) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    window.addEventListener('beforeinput', onBeforeInput, true);
+    return () => window.removeEventListener('beforeinput', onBeforeInput, true);
   }, []);
   return (
     <Popup label="메모" left={left} top={top} onClose={close}>
@@ -2632,6 +2670,8 @@ function NotePopup({
         aria-label="메모"
         placeholder="이 노드에 대한 메모 (비우면 지워집니다)"
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === 'Tab') e.preventDefault(); // there is nothing else to go to in the note
           if (e.key !== 'Enter' || !e.ctrlKey) return;
           e.preventDefault();
           close();
@@ -2652,18 +2692,18 @@ function Popup({
   label: string;
   left: number;
   top: number;
-  onClose: () => void;
+  onClose: (byMouse: boolean) => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) onClose();
+      if (!ref.current?.contains(e.target as Node)) onClose(true);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        onClose(false);
       }
     };
     window.addEventListener('mousedown', onDown, true);

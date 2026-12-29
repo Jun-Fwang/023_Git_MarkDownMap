@@ -215,12 +215,14 @@ export function addSibling(
 export function addParent(text: string, root: OutlineNode, id: string, title: string): TreeOpResult | null {
   const node = findById(root, id);
   if (!node || node.kind === 'root') return null;
-  if (node.style?.sum || node.style?.frame) {
-    // The new node takes the old one's place in its summary and frame.
-    const { sum, frame } = node.style;
-    const bare = changeStyles(text, root, [id], (s) => ({ ...s, sum: undefined, frame: undefined }));
+  if (node.style?.sum || node.style?.frame || node.style?.pos) {
+    // The new node takes the old one's place: in its summary and frame, and where it was put by hand.
+    const { sum, frame, pos } = node.style;
+    const bare = changeStyles(text, root, [id], (s) => ({ ...s, sum: undefined, frame: undefined, pos: undefined }));
     return chain(text, root, bare, (t, o) =>
-      chain(t, o, addParent(t, o, id, title), (t2, o2) => changeStyles(t2, o2, [id], (s) => ({ ...s, sum, frame }))),
+      chain(t, o, addParent(t, o, id, title), (t2, o2) =>
+        changeStyles(t2, o2, [id], (s) => ({ ...s, sum, frame, pos })),
+      ),
     );
   }
   const label = sanitizeTitle(title);
@@ -251,7 +253,7 @@ export function shiftNode(text: string, root: OutlineNode, id: string, by: -1 | 
 export function duplicateNode(text: string, root: OutlineNode, id: string): TreeOpResult | null {
   const node = findById(root, id);
   if (!node || node.kind === 'root') return null;
-  const { source, tree } = readyToCopy(root, text, root, [id]);
+  const { source, tree } = readyToCopy(root, text, root, [id], true);
   return insertCopy(text, placeNextTo(text, node, 'after'), source, findById(tree, id)!);
 }
 
@@ -293,8 +295,15 @@ export function copyNodes(text: string, root: OutlineNode, ids: string[]): strin
 /**
  * Adds clipboard text as children of a node: markdown headings and lists keep their
  * structure, any other text becomes one node per line (leading tabs or spaces nest).
+ * `sameDocument`: the nodes were copied or cut in this document (see stylesForCopy).
  */
-export function pasteNodes(text: string, root: OutlineNode, parentId: string, clip: string): TreeOpResult | null {
+export function pasteNodes(
+  text: string,
+  root: OutlineNode,
+  parentId: string,
+  clip: string,
+  sameDocument = false,
+): TreeOpResult | null {
   if (!findById(root, parentId) || !clip.trim()) return null;
   let source = clip.replace(/\r\n?/g, '\n');
   let tree = buildOutline(source, '');
@@ -326,6 +335,7 @@ export function pasteNodes(text: string, root: OutlineNode, parentId: string, cl
     source,
     tree,
     copied.map((n) => n.id),
+    sameDocument,
   ));
   let next = text;
   let focus = -1;
@@ -341,15 +351,15 @@ export function pasteNodes(text: string, root: OutlineNode, parentId: string, cl
 }
 
 /** The source of nodes to copy, with keys of their own and without places set by hand. */
-function readyToCopy(document: OutlineNode, source: string, tree: OutlineNode, ids: string[]) {
+function readyToCopy(document: OutlineNode, source: string, tree: OutlineNode, ids: string[], sameDocument: boolean) {
   const nodes = ids.map((id) => findById(tree, id)!);
-  const restyle = stylesForCopy(document, nodes);
+  const restyle = stylesForCopy(document, nodes, sameDocument);
   const all = nodes.flatMap((n) => allNodes(n)).filter((n) => n.style);
   const result = changeStyles(
     source,
     tree,
     all.map((n) => n.id),
-    (style, n) => restyle(ids.includes(n.id) ? { ...style, pos: undefined } : style),
+    (style, n) => restyle(ids.includes(n.id) ? { ...style, pos: undefined } : style, n),
   );
   return result ? { source: result.text, tree: buildOutline(result.text, tree.title) } : { source, tree };
 }
