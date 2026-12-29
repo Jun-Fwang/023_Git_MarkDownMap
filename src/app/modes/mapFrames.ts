@@ -41,6 +41,8 @@ function createFrame(frame: Group, box: Box, activeId: string | null, actions: F
   const id = groupId(frame);
   const g = el('g', { class: 'mm-frame' + (id === activeId ? ' active' : '') });
   g.dataset.group = id;
+  g.setAttribute('role', 'group');
+  g.setAttribute('aria-label', `테두리: ${frame.name}`);
   const { left: x, top: y } = box;
   const width = box.right - x;
   const height = box.bottom - y;

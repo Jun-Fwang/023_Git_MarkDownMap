@@ -96,3 +96,27 @@ test('edits in quick succession never leave the map drawn twice', async ({ page 
   });
   expect(counts).toEqual(counts.map(() => 41));
 });
+
+test('the keyboard gets back to a frame and a summary', async ({ page }) => {
+  await openMap(
+    page,
+    '# 뿌리\n\n- 가 <!-- mm:{"sum":"모음","frame":"틀"} -->\n- 나 <!-- mm:{"sum":"모음","frame":"틀"} -->\n- 다\n',
+  );
+  await waitForNode(page, '모음');
+  await click(page, '가');
+  await page.keyboard.press('Shift+ArrowDown');
+  await expect(active(page)).toHaveCount(2);
+  await page.keyboard.press('Control+Shift+B');
+  await expect(page.locator('.mm-frame.active')).toHaveCount(1);
+  await page.keyboard.press('Delete');
+  await expect(page.locator('.mm-frame')).toHaveCount(0);
+  await click(page, '가');
+  await page.keyboard.press('Shift+ArrowDown');
+  await expect(active(page)).toHaveCount(2);
+  await page.keyboard.press('Control+]');
+  await expect(active(page)).toHaveText(/모음/);
+  await setMode(page, 'editor');
+  expect(await sourceText(page)).toBe(
+    '# 뿌리\n\n- 가 <!-- mm:{"sum":"모음"} -->\n- 나 <!-- mm:{"sum":"모음"} -->\n- 다\n',
+  );
+});

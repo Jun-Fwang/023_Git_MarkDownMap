@@ -15,7 +15,7 @@
  */
 import { freeGroupName, GROUP_KINDS, groupsOf, withoutGroup, type GroupKind } from '../outline/groups';
 import { styleComment, type NodeStyle } from '../outline/nodeStyle';
-import { allNodes, buildOutline, findNodeAtOffset, type OutlineNode, type Range } from '../outline/outline';
+import { allNodes, buildOutline, type OutlineNode, type Range } from '../outline/outline';
 
 export interface TextEdit {
   from: number;
@@ -46,7 +46,7 @@ export function renameNode(text: string, root: OutlineNode, id: string, title: s
   if (node.labelRange) {
     // Without a name, no gap is left before the image or style comment.
     const end = label ? node.labelRange[1] : (labelTail(node)?.[0] ?? node.labelRange[1]);
-    return finish(text, splice(text, node.labelRange[0], end, label), node.sectionRange[0]);
+    return finishLine(text, splice(text, node.labelRange[0], end, label), node);
   }
   // Empty heading ("##") or empty list item ("- "): rewrite the rest of the line after the syntax.
   const ls = lineStart(text, node.sectionRange[0]);
@@ -55,19 +55,27 @@ export function renameNode(text: string, root: OutlineNode, id: string, title: s
     node.kind === 'listItem' ? (LIST_LINE.exec(line)?.slice(1, 3).join('') ?? '') : (/^#{1,6}/.exec(line)?.[0] ?? '');
   // Keep the image or style comment that is the whole label ("## ![](a.png) <!-- mm:... -->").
   const tail = labelTail(node);
-  if (node.kind === 'listItem' && !tail && 'range' in (partsInOrder(node)[0] ?? {})) {
+  const inner = partsInOrder(node)[0];
+  if (node.kind === 'listItem' && !tail && inner && 'node' in inner && inner.node.sectionRange[0] < ls + line.length) {
+    // Its first child is on the same line ("- - a"): that goes under the name.
+    if (!label) return null;
+    const { contentAt } = listInfo(text, node);
+    const child = line.slice(0, contentAt).replace(/\S/g, ' ') + text.slice(ls + contentAt);
+    return finish(text, join(text.slice(0, ls + contentAt) + label + '\n', child), node.sectionRange[0]);
+  }
+  if (node.kind === 'listItem' && !tail && inner && 'range' in inner) {
     // An item that starts with a quote, code, a table…: the name goes above that.
     if (!label) return null;
-    const { contentCol } = listInfo(text, node);
-    if (!line.slice(contentCol).trim()) {
+    const { contentAt } = listInfo(text, node);
+    if (!line.slice(contentAt).trim()) {
       return finish(text, splice(text, ls + syntax.length, ls + line.length, ` ${label}\n`), node.sectionRange[0]);
     }
-    const pad = line.slice(0, contentCol).replace(/\S/g, ' ');
-    return finish(text, splice(text, ls + contentCol, ls + contentCol, `${label}\n\n${pad}`), node.sectionRange[0]);
+    const pad = line.slice(0, contentAt).replace(/\S/g, ' ');
+    return finish(text, splice(text, ls + contentAt, ls + contentAt, `${label}\n\n${pad}`), node.sectionRange[0]);
   }
   const end = tail ? tail[0] : ls + line.length;
   const insert = ' ' + label + (tail && label ? ' ' : '');
-  return finish(text, splice(text, ls + syntax.length, end, insert), node.sectionRange[0]);
+  return finishLine(text, splice(text, ls + syntax.length, end, insert), node);
 }
 
 /** Whether a node has something its style comment can follow (not the virtual root or an empty item). */
@@ -89,7 +97,10 @@ export function changeStyles(
   const edits = targets.flatMap((n) => styleEdit(text, n, change(n.style ?? {}, n)) ?? []);
   if (!edits.length) return null;
   let next = text;
-  for (const e of edits.sort((a, b) => b.from - a.from)) next = applyEdit(next, e);
+  for (const e of edits.sort((a, b) => b.from - a.from)) {
+    const settled = settleLine(applyEdit(next, e), lineStart(next, e.from));
+    next = settled.text;
+  }
   return finish(text, next, targets[0].sectionRange[0]);
 }
 
@@ -126,7 +137,7 @@ export function setNodeImage(text: string, root: OutlineNode, id: string, src: s
   if (start !== undefined) {
     const end = labelTail(node)?.[1] ?? node.labelRange![1];
     const next = splice(text, start, end, parts);
-    return next === text ? null : finish(text, next, node.sectionRange[0]);
+    return next === text ? null : finishLine(text, next, node);
   }
   if (!image) return null;
   const named = renameNode(text, root, id, 'x');
@@ -137,10 +148,8 @@ export function setNodeImage(text: string, root: OutlineNode, id: string, src: s
 
 /** Adds a child that is just an image. */
 function addImageChild(text: string, root: OutlineNode, parentId: string, src: string): TreeOpResult | null {
-  return chain(text, root, addChild(text, root, parentId, 'x'), (t, o, focus) => {
-    const child = findNodeAtOffset(o, focus);
-    return chain(t, o, setNodeImage(t, o, child.id, src), (t2, o2) => renameNode(t2, o2, child.id, ''));
-  });
+  const parent = findById(root, parentId);
+  return parent ? insertNew(text, placeAsChild(text, parent, true), imageSource(src), true) : null;
 }
 
 /** Puts images on a node: one goes into the node itself, more of them become its children. */
@@ -218,7 +227,7 @@ export function addParent(text: string, root: OutlineNode, id: string, title: st
   if (node.kind === 'listItem') {
     const { indent, marker } = listInfo(text, node);
     const child = reindentListItem(text, node, indent + marker.length + 1, bulletLike(marker));
-    const block = `${' '.repeat(indent)}${marker} ${label}\n${child}`;
+    const block = join(`${' '.repeat(indent)}${marker} ${label}\n`, child);
     const tail = text.slice(s, e).endsWith('\n') ? '\n' : '';
     return finish(text, splice(text, s, e, block + tail), s + indent);
   }
@@ -289,7 +298,7 @@ export function pasteNodes(text: string, root: OutlineNode, parentId: string, cl
   let tree = buildOutline(source, '');
   // Text above the first heading or list would be lost: read every line as a node instead.
   if (tree.depth === 0 && (tree.bodyRanges.length > 0 || !tree.children.length)) {
-    source = linesToList(source);
+    source = blocksToItem(source, tree) ?? linesToList(source);
     tree = buildOutline(source, '');
   }
   // Pasted groups must not grow into the ones the parent has.
@@ -387,10 +396,9 @@ export function moveNodes(text: string, root: OutlineNode, ids: string[], target
   let moved = false;
   moving.forEach((_, i) => {
     const to = target.kind === 'after' ? last : targetMark;
-    const result = moveOne(now, outline, marks.find(outline, now, i)!.id, {
-      kind: target.kind,
-      targetId: marks.find(outline, now, to)!.id,
-    });
+    const node = marks.find(outline, i);
+    const at = marks.find(outline, to);
+    const result = node && at ? moveOne(now, outline, node.id, { kind: target.kind, targetId: at.id }) : null;
     last = i;
     if (!result) return;
     moved = true;
@@ -401,7 +409,8 @@ export function moveNodes(text: string, root: OutlineNode, ids: string[], target
 
   const membersBefore = (n: OutlineNode, kind: GroupKind) =>
     (findParent(root, n.id)?.children ?? []).filter((c) => c.style?.[kind] && c.style[kind] === n.style?.[kind]);
-  const landed = moving.map((_, i) => marks.find(outline, now, i)!);
+  const landed = moving.map((_, i) => marks.find(outline, i)!);
+  if (landed.includes(undefined!)) return null;
   const settled = changeStyles(
     now,
     outline,
@@ -428,9 +437,13 @@ export function moveNodes(text: string, root: OutlineNode, ids: string[], target
     now = settled.text;
     outline = buildOutline(now, root.title);
   }
-  const first = marks.find(outline, now, 0)!.sectionRange[0];
   const next = marks.strip(now);
-  return next === text ? null : finish(text, next, marks.strip(now.slice(0, first)).length);
+  if (next === text) return null;
+  // The same nodes in the same order, counted from the end: the top may be read as the root now.
+  const before = allNodes(outline);
+  const after = allNodes(buildOutline(next, root.title));
+  const first = after[before.indexOf(marks.find(outline, 0)!) + after.length - before.length];
+  return finish(text, next, first?.sectionRange[0] ?? 0);
 }
 
 /** Labels nodes in the text itself, to find them again after moves; `strip` takes the labels off. */
@@ -439,14 +452,21 @@ function markNodes(text: string, root: OutlineNode, ids: string[]) {
   // only one of them is left at the top.
   const holdRoot = root.depth === 0 ? '<!--\uE104-->\n' : '';
   const strip = (t: string) => {
-    const bare = t
-      // An item without a name that starts with a quote, code…: back onto the item's own line,
-      // or it would not belong to the item any more.
-      .replace(
-        /^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)\uE102\d+\uE103\n(?:[ \t]*\n)+([ \t]+)(?=\S)/gm,
-        (all, item, pad) => (pad.length >= item.length ? item + pad.slice(item.length) : all),
-      )
-      .replace(/ ?\uE102\d+\uE103|\uE100\d+\uE101/g, '');
+    // An item without a name that starts with a quote, code…: back onto the item's own line,
+    // or it would not belong to the item any more.
+    let bare = t.replace(
+      /^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)\uE102\d+\uE103\n(?:[ \t]*\n)+([ \t]+)(?=\S)(?!(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/gm,
+      (all, item, pad) => (pad.length >= item.length ? item + pad.slice(item.length) : all),
+    );
+    for (;;) {
+      const marks = [...bare.matchAll(/ ?\uE102\d+\uE103|\uE100\d+\uE101/g)];
+      const mark = marks[marks.length - 1];
+      if (!mark) break;
+      const end = mark.index + mark[0].length;
+      // A space after it was put before the image or comment that is the whole label.
+      const extra = mark[0].startsWith('\uE100') && bare[end] === ' ' ? 1 : 0;
+      bare = settleLine(splice(bare, mark.index, end + extra, ''), lineStart(bare, mark.index)).text;
+    }
     if (!holdRoot || !bare.startsWith(holdRoot)) return bare;
     const rest = bare.slice(holdRoot.length);
     return text.startsWith('\n') ? rest : rest.replace(/^\n+/, '');
@@ -463,7 +483,7 @@ function markNodes(text: string, root: OutlineNode, ids: string[]) {
   for (const e of edits.sort((a, b) => b.from - a.from || b.to - a.to)) marked = applyEdit(marked, e);
   marked = holdRoot + marked;
   const outline = buildOutline(marked, root.title);
-  const find = (o: OutlineNode, _t: string, i: number) =>
+  const find = (o: OutlineNode, i: number) =>
     allNodes(o).find((n) => new RegExp(`[\uE100\uE102]${i}[\uE101\uE103]`).test(n.title)) ??
     (ids[i] === 'root' ? o : undefined);
   return { text: marked, outline, find, strip };
@@ -574,11 +594,10 @@ function placeAsChild(text: string, parent: OutlineNode, joinList: boolean): Pla
       };
     }
     const info = listInfo(text, parent);
-    const body = parent.bodyRanges[parent.bodyRanges.length - 1];
     return {
       at: lineEndIncl(text, parent.sectionRange[1]),
       as: { kind: 'list', indent: info.contentCol, marker: bulletLike(info.marker) },
-      gap: !!body && text[body[0]] === '<', // html goes on until a blank line
+      gap: endsWithHtml(text, parent),
     };
   }
   // Root or heading.
@@ -591,7 +610,17 @@ function placeAsChild(text: string, parent: OutlineNode, joinList: boolean): Pla
   }
   const level = parent.kind === 'root' && parent.depth === 0 ? virtualRootChildLevel(parent) : parent.depth + 1;
   const at = parent.sectionRange[1];
-  return level > 6 ? { at, as: { kind: 'list', indent: 0, marker: '-' } } : { at, as: { kind: 'heading', level } };
+  const gap = endsWithHtml(text, parent);
+  return level > 6
+    ? { at, as: { kind: 'list', indent: 0, marker: '-' }, gap }
+    : { at, as: { kind: 'heading', level }, gap };
+}
+
+/** Whether html ends a node: it goes on until a blank line, whatever comes next. */
+function endsWithHtml(text: string, node: OutlineNode): boolean {
+  const last = partsInOrder(node).pop();
+  if (!last) return false;
+  return 'range' in last ? /^\s*</.test(text.slice(...last.range)) : endsWithHtml(text, last.node);
 }
 
 function placeNextTo(text: string, target: OutlineNode, side: 'before' | 'after'): Placement {
@@ -601,7 +630,7 @@ function placeNextTo(text: string, target: OutlineNode, side: 'before' | 'after'
     return { at, as: { kind: 'list', indent: info.indent, marker: info.marker } };
   }
   const at = side === 'before' ? target.sectionRange[0] : target.sectionRange[1];
-  return { at, as: { kind: 'heading', level: target.depth } };
+  return { at, as: { kind: 'heading', level: target.depth }, gap: side === 'after' && endsWithHtml(text, target) };
 }
 
 /** Level for a new top-level heading under a virtual root: match existing ones, else `##`. */
@@ -655,30 +684,30 @@ function asHeading(text: string, node: OutlineNode, level: number): string {
 function asListItem(text: string, node: OutlineNode, indent: number, marker: string): string {
   const content = indent + marker.length + 1;
   const task = node.task === true ? '[x] ' : node.task === false ? '[ ] ' : '';
-  const out: string[] = [' '.repeat(indent) + marker + ' ' + task + labelWithStyle(text, node)];
+  let out = ' '.repeat(indent) + marker + ' ' + task + labelWithStyle(text, node);
   let prevWasBody = false;
   const parts = partsInOrder(node);
   const first = parts[0];
   if (first && 'range' in first && !task && !labelWithStyle(text, node)) {
     // Without a name the body must start on the item's line to belong to it.
-    out.push(indentLines(dedentBlock(text, first.range), content).trimStart());
+    out += indentLines(dedentBlock(text, first.range), content).trimStart();
     prevWasBody = true;
     parts.shift();
   }
   for (const part of parts) {
     if ('range' in part) {
-      out.push('\n\n' + indentLines(dedentBlock(text, part.range), content));
+      out += '\n\n' + indentLines(dedentBlock(text, part.range), content);
       prevWasBody = true;
     } else {
       const child =
         part.node.kind === 'listItem'
           ? reindentListItem(text, part.node, content, listInfo(text, part.node).marker)
           : asListItem(text, part.node, content, '-');
-      out.push((prevWasBody ? '\n\n' : '\n') + child);
+      out = join(out + (prevWasBody ? '\n\n' : '\n'), child);
       prevWasBody = false;
     }
   }
-  return out.join('');
+  return out;
 }
 
 /**
@@ -690,15 +719,39 @@ function reindentListItem(text: string, node: OutlineNode, indent: number, marke
   const lines = text.slice(s, e).replace(/\n$/, '').split('\n');
   const from = listInfo(text, node);
   const to = indent + marker.length + 1;
-  const delta = to - from.contentCol;
-  const first = ' '.repeat(indent) + marker + ' ' + lines[0].slice(from.contentCol);
-  const rest = lines.slice(1).map((line) => {
-    if (!line.trim()) return '';
-    if (delta >= 0) return ' '.repeat(delta) + line;
-    const lead = line.length - line.trimStart().length;
-    return line.slice(Math.min(lead, -delta));
-  });
+  const same = to === from.contentCol && indent === from.indent && marker === from.marker;
+  const first = same ? lines[0] : ' '.repeat(indent) + marker + ' ' + from.content;
+  const rest = same ? lines.slice(1).map((l) => (l.trim() ? l : '')) : shiftLines(lines.slice(1), from.contentCol, to);
   return [first.replace(/\s+$/, ''), ...rest].join('\n');
+}
+
+/** Column after leading spaces and tabs (a tab goes on to the next multiple of 4). */
+function columnAfter(space: string, from = 0): number {
+  let col = from;
+  for (const c of space) col += c === '\t' ? 4 - (col % 4) : 1;
+  return col;
+}
+
+/** Moves lines from one column to another; tabs before the text become spaces, except inside code. */
+function shiftLines(lines: string[], from: number, to: number): string[] {
+  let fence = '';
+  return lines.map((line) => {
+    if (!line.trim()) return '';
+    const space = /^[ \t]*/.exec(line)![0];
+    const rest = line.slice(space.length);
+    const inCode = !!fence;
+    const mark = /^(```+|~~~+)/.exec(rest)?.[1];
+    if (!fence && mark) fence = mark;
+    else if (mark?.startsWith(fence) && !rest.slice(mark.length).trim()) fence = '';
+    if (inCode && space.includes('\t')) {
+      // Take off only the indentation of the item: the tabs after it are the code's own.
+      let i = 0;
+      let col = 0;
+      while (i < space.length && col < from) col = columnAfter(space[i++], col);
+      return ' '.repeat(to + Math.max(0, col - from)) + line.slice(i);
+    }
+    return ' '.repeat(Math.max(0, columnAfter(space) + Math.max(to - from, -from))) + rest;
+  });
 }
 
 type Part = { range: Range } | { node: OutlineNode };
@@ -732,15 +785,14 @@ function labelWithStyle(text: string, node: OutlineNode): string {
 
 /** A body block's source with its own indentation removed. */
 function dedentBlock(text: string, [start, end]: Range): string {
-  const col = start - lineStart(text, start);
-  const lines = text.slice(start, end).split('\n');
-  return lines
-    .map((line, i) => {
-      if (i === 0) return line;
-      const lead = line.length - line.trimStart().length;
-      return line.slice(Math.min(lead, col));
-    })
-    .join('\n');
+  const before = text.slice(lineStart(text, start), start);
+  const marker = LIST_LINE.exec(before);
+  const col = marker
+    ? columnAfter(marker[3], columnAfter(marker[1]) + marker[2].length)
+    : columnAfter(before.replace(/\S/g, ' '));
+  const [first, ...rest] = text.slice(start, end).split('\n');
+  // With its first line, so that a code fence is seen.
+  return [first, ...shiftLines([first, ...rest], col, 0).slice(1)].join('\n');
 }
 
 const indentLines = (block: string, n: number) =>
@@ -784,6 +836,26 @@ function insertCopy(text: string, placement: Placement, source: string, node: Ou
   return finish(text, next.text, next.pos + leadingSpaces(block));
 }
 
+/**
+ * Text with code, a table or html above any heading or list, as one item: its first line is
+ * the name and the rest the body. Null when there is no such block (each line becomes a node then).
+ */
+function blocksToItem(source: string, tree: OutlineNode): string | null {
+  const start = tree.children[0] ? lineStart(source, tree.children[0].sectionRange[0]) : source.length;
+  const above = source.slice(0, start);
+  if (!/^\s*(```|~~~|<[a-z!/]|\|.*\|\s*$)/im.test(above)) return null;
+  const lines = above
+    .replace(/^\s*\n/, '')
+    .trimEnd()
+    .split('\n');
+  const named = !/^\s*(```|~~~|<|\||>|#)/.test(lines[0]);
+  const label = named ? sanitizeTitle(lines.shift()!) : '';
+  const body = indentLines(lines.join('\n').replace(/^\n+/, ''), 2);
+  const item = named ? `- ${label}${body ? '\n\n' + body : ''}` : '- ' + body.trimStart();
+  const result = `${item}\n\n${source.slice(start)}`;
+  return buildOutline(result, '').depth === 0 ? result : null;
+}
+
 /** Plain lines as a nested list: indentation gives the level, list and heading marks are dropped. */
 function linesToList(source: string): string {
   const open: number[] = [];
@@ -819,7 +891,7 @@ function insertBlock(
     if (pre && !pre.endsWith('\n')) pre += '\n';
     const prevLine = lastLine(pre);
     const wantBlank = blankAroundHeadings || (prevLine.trim() !== '' && !/^#{1,6}(\s|$)/.test(prevLine));
-    if (pre && wantBlank && !pre.endsWith('\n\n')) pre += '\n';
+    if (pre && (wantBlank || (gap && prevLine.trim())) && !pre.endsWith('\n\n')) pre += '\n';
     const r = right.replace(/^\n+/, '');
     const sep = blankAroundHeadings || (r && !/^#{1,6}(\s|$)/.test(r)) ? '\n\n' : '\n';
     return { text: pre + block + (r ? sep + r : '\n'), pos: pre.length };
@@ -843,7 +915,58 @@ function insertBlock(
   ) {
     post = '\n' + post;
   }
-  return { text: pre + block + '\n' + post, pos: pre.length };
+  pre = join(pre, block).slice(0, -block.length || undefined);
+  return { text: join(pre + block + '\n', post), pos: pre.length };
+}
+
+/**
+ * Puts two pieces together so that a list item at the start of `right` stays one. Under a
+ * line of text markdown reads only items with content, and numbers only from 1; and an item
+ * without a name must have its content directly under it.
+ */
+function join(left: string, right: string): string {
+  if (!left.endsWith('\n')) return left + right;
+  const tight = left.replace(/\n+$/, '\n');
+  const next = /^\n*([^\n]*)/.exec(right)![1];
+  const space = columnAfter(/^[ \t]*/.exec(next)![0]);
+  const empty = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]*$/.exec(lastLine(tight));
+  if (empty) {
+    const inside = next.trim() && space > columnAfter(empty[1]) + empty[2].length;
+    return inside ? tight + right.replace(/^\n+/, '') : left + right;
+  }
+  const above = lastLine(left);
+  const item = LIST_LINE.exec(above);
+  const weak =
+    !right.startsWith('\n') && /^\s*([-*+][ \t]*$|\d{1,9}[.)][ \t]*$|(?!0*1[.)])\d{1,9}[.)][ \t])/.test(next);
+  if (!weak || !above.trim() || /^\s*#{1,6}(\s|$)/.test(above)) return left + right;
+  const col = item ? columnAfter(item[1]) + item[2].length + 1 : columnAfter(/^[ \t]*/.exec(above)![0]);
+  return space >= col ? left + '\n' + right : left + right;
+}
+
+/** Checks both ends of a changed list line (see `join`); `at` is where the line starts, before and after. */
+function settleLine(text: string, at: number): { text: string; at: number } {
+  if (!LIST_LINE.test(lineAt(text, at))) return { text, at };
+  const end = lineEndIncl(text, at + lineAt(text, at).length + 1);
+  const line = text.slice(at, end);
+  let rest = text.slice(end);
+  const next = lineAt(rest, 0);
+  // An item that had no name does not take the text below it into its new one.
+  if (
+    !LIST_LINE.exec(line.trimEnd())?.[0].length ||
+    LIST_LINE.exec(line.trimEnd())![0].length < line.trimEnd().length
+  ) {
+    if (next.trim() && !/^\s/.test(next) && !LIST_LINE.test(next) && !/^#{1,6}(\s|$)/.test(next)) rest = '\n' + rest;
+  }
+  const head = join(text.slice(0, at), line);
+  return { text: join(head, rest), at: head.length - line.length };
+}
+
+/** The result of an operation that changed only the line of `node`. */
+function finishLine(oldText: string, newText: string, node: OutlineNode): TreeOpResult {
+  const at = lineStart(oldText, node.sectionRange[0]);
+  if (node.kind !== 'listItem') return finish(oldText, newText, node.sectionRange[0]);
+  const settled = settleLine(newText, at);
+  return finish(oldText, settled.text, node.sectionRange[0] + settled.at - at);
 }
 
 /**
@@ -856,7 +979,7 @@ function joinAfterRemoval(left: string, right: string, heading: boolean): string
     return left + right;
   }
   if (/\n\n$/.test(left) && right.startsWith('\n')) return left + right.replace(/^\n+/, '');
-  return left + right;
+  return join(left, right);
 }
 
 /** Whether the document separates headings from the previous block with a blank line. */
@@ -881,18 +1004,29 @@ interface ListInfo {
   marker: string;
   /** Column where the item's content starts. */
   contentCol: number;
+  /** The same as a place in the line (a tab is one character but several columns). */
+  contentAt: number;
+  /** The rest of the item's first line. */
+  content: string;
 }
 
 function listInfo(text: string, node: OutlineNode): ListInfo {
   const line = lineAt(text, lineStart(text, node.sectionRange[0]));
   const m = LIST_LINE.exec(line);
-  if (!m) return { indent: 0, marker: '-', contentCol: 2 };
-  const indent = m[1].length;
+  if (!m) return { indent: 0, marker: '-', contentCol: 2, contentAt: 2, content: line.slice(2) };
+  const indent = columnAfter(m[1]);
   const marker = m[2];
   // "-   text" with 5+ spaces means an indented code block in the content; CommonMark then uses 1 space.
-  const spaces = m[3].length;
-  const contentCol = spaces === 0 || spaces > 4 ? indent + marker.length + 1 : indent + marker.length + spaces;
-  return { indent, marker, contentCol };
+  const after = columnAfter(m[3], indent + marker.length);
+  const spaces = after - indent - marker.length;
+  const one = spaces === 0 || spaces > 4;
+  return {
+    indent,
+    marker,
+    contentCol: one ? indent + marker.length + 1 : after,
+    contentAt: one ? m[1].length + marker.length + 1 : m[0].length,
+    content: (one ? ' '.repeat(Math.max(0, spaces - 1)) : '') + line.slice(m[0].length),
+  };
 }
 
 const bulletLike = (marker: string) => (/^[-*+]$/.test(marker) ? marker : '-');
@@ -903,10 +1037,28 @@ function nextMarker(marker: string): string {
 }
 
 function sanitizeTitle(title: string): string {
-  const one = title.replace(/\s+/g, ' ').trim();
-  // A label starting like block syntax would turn into a heading/list/quote: escape it.
-  return /^(#{1,6}|[>+*-]|\d{1,9}[.)])(\s|$)/.test(one) ? '\\' + one : one;
+  const one = title
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/(?<!\\)<!--/g, '\\<!--') // would hide the style comment after it
+    .replace(/(^|\s)(#+)$/, '$1\\$2'); // read as the end of a heading
+  // A label starting like block syntax would turn into a heading/list/quote/code: escape it.
+  return BLOCK_START.test(one) ? '\\' + one : one;
 }
+
+const BLOCK_START = new RegExp(
+  [
+    '^(#{1,6}|[>+*-]|\\d{1,9}[.)])(\\s|$)',
+    '^>',
+    '^(```|~~~)',
+    '^([-*_])( ?\\4){2,}$',
+    '^\\[[^\\]]+\\]:',
+    '^<[?!]',
+    '^</?[a-z][^<>]*>$',
+    '^</?(address|article|aside|base|blockquote|body|center|col|dd|details|dialog|div|dl|dt|fieldset|figure|footer|form|h[1-6]|head|header|hr|html|iframe|li|link|main|menu|nav|ol|optgroup|option|p|pre|script|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(\\s|/?>|$)',
+  ].join('|'),
+  'i',
+);
 
 function finish(oldText: string, newText: string, focus: number): TreeOpResult {
   return { text: newText, edit: minimalEdit(oldText, newText), focus };
@@ -961,7 +1113,8 @@ function findParent(root: OutlineNode, id: string): OutlineNode | undefined {
 
 /** The listed nodes in document order, without those inside another listed one. */
 function topmost(root: OutlineNode, ids: string[]): OutlineNode[] {
-  const wanted = new Set(ids);
+  // Drawn over the root too, a selection still means the nodes.
+  const wanted = new Set(ids.length > 1 ? ids.filter((id) => id !== root.id) : ids);
   const walk = (n: OutlineNode): OutlineNode[] => (wanted.has(n.id) ? [n] : n.children.flatMap(walk));
   return walk(root);
 }

@@ -987,14 +987,23 @@ export function MindMapView({
 
   // ----- summaries and frames (PRD M-18) ----------------------------------------------------
 
-  /** Gathers the selected nodes into a summary or a frame, and asks for its name. */
+  /** Gathers the selected nodes into a summary or a frame and asks for its name, or selects the one they are. */
   const gather = useCallback(
     (ids: string[], kind: GroupKind) => {
-      const { text, outline } = latest.current;
+      const { text, outline, nodesById } = latest.current;
+      // Exactly the nodes of a group: select it, the way to it with the keyboard.
+      const own = ids.length ? nodesById.get(parentId(ids[0]) ?? '') : undefined;
+      const group =
+        own &&
+        groupsOf(own, kind).find((g) => {
+          const members = own.children.filter((c) => c.style?.[kind] === g.name);
+          return members.length === ids.length && members.every((m) => ids.includes(m.id));
+        });
+      if (group) return selectNode(groupId(group), true);
       const result = groupNodes(text, outline, ids, kind, GROUP_NAME[kind]);
       if (result) apply(result, true, [groupId({ kind, ...result })]);
     },
-    [apply],
+    [apply, selectNode],
   );
   /** Takes a summary or frame off its nodes, which stay. */
   const dissolve = useCallback(

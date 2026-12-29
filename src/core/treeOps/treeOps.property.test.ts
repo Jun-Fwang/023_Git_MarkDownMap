@@ -14,6 +14,7 @@ import {
   addParent,
   addSibling,
   applyEdit,
+  changeStyles,
   copyNodes,
   deleteNode,
   deleteNodes,
@@ -23,6 +24,7 @@ import {
   moveNodes,
   pasteNodes,
   renameNode,
+  setNodeImage,
   shiftNode,
   type DropTarget,
 } from './treeOps';
@@ -34,7 +36,7 @@ interface Entry {
   level: number; // heading level 1..6
   indent: number; // wanted list nesting
   body: boolean;
-  marker: '-' | '*' | '1.';
+  marker: '-' | '*' | '1.' | '2.' | '3)';
 }
 
 const entryArb: fc.Arbitrary<Entry> = fc.record({
@@ -42,11 +44,11 @@ const entryArb: fc.Arbitrary<Entry> = fc.record({
   level: fc.integer({ min: 1, max: 6 }),
   indent: fc.integer({ min: 0, max: 3 }),
   body: fc.boolean(),
-  marker: fc.constantFrom<Entry['marker']>('-', '-', '*', '1.'),
+  marker: fc.constantFrom<Entry['marker']>('-', '-', '*', '1.', '2.', '3)'),
 });
 
 /** Renders entries as markdown with unique titles n0, n1, … and bodies "body nK". */
-function render(entries: Entry[], blankLines: boolean): string {
+function render(entries: Entry[], blankLines: boolean, tabs = false): string {
   let out = '';
   let listDepth = -1; // nesting of the previous list item, -1 when not in a list
   entries.forEach((e, i) => {
@@ -60,9 +62,12 @@ function render(entries: Entry[], blankLines: boolean): string {
     } else {
       const depth = Math.min(e.indent, listDepth + 1);
       // 3-space steps so nesting works under "1." too; bodies sit at the item's content column.
-      const pad = '   '.repeat(depth);
+      const pad = (tabs ? '\t' : '   ').repeat(depth);
+      const inner = tabs ? pad + '\t' : pad + ' '.repeat(e.marker.length + 1);
+      // Under a line of text a list only starts with 1.
+      if (depth > listDepth && out && !out.endsWith('\n\n')) out += '\n';
       out += `${pad}${e.marker} ${title}\n`;
-      if (e.body) out += `\n${pad}${' '.repeat(e.marker.length + 1)}body ${title}\n\n`;
+      if (e.body) out += `\n${inner}body ${title}\n\n`;
       listDepth = depth;
     }
   });
@@ -70,8 +75,8 @@ function render(entries: Entry[], blankLines: boolean): string {
 }
 
 const docArb = fc
-  .tuple(fc.array(entryArb, { minLength: 1, maxLength: 12 }), fc.boolean())
-  .map(([entries, blank]) => render(entries, blank));
+  .tuple(fc.array(entryArb, { minLength: 1, maxLength: 12 }), fc.boolean(), fc.boolean())
+  .map(([entries, blank, tabs]) => render(entries, blank, tabs));
 
 // --- plain trees of titles --------------------------------------------------------------------
 
@@ -397,7 +402,7 @@ describe('treeOps properties', () => {
           const tree = outline(md);
           const nodes = allNodes(tree);
           const at = (n: number) => nodes[n % nodes.length];
-          const ids = [at(pick.a).id, at(more).id];
+          const ids = [at(pick.a).id, at(more).id].filter((id, _, all) => id !== 'root' || all[0] === all[1]);
           const target = at(pick.b);
           const top = nodes.filter(
             (n) => ids.includes(n.id) && !nodes.some((o) => o !== n && ids.includes(o.id) && allNodes(o).includes(n)),
@@ -418,6 +423,117 @@ describe('treeOps properties', () => {
             after.children.map((c) => keyed(result.text, c)),
             JSON.stringify([md, result.text]),
           ).toEqual(expected);
+        },
+      ),
+      RUNS,
+    );
+  });
+
+  it('items without a name, numbered or indented with tabs, keep every other node in its place', () => {
+    const itemArb = fc.record({
+      name: fc.constantFrom('', 'k', 'k', '![](i.png)', '<!-- mm:{"frame":"F"} -->', 'k <!-- mm:{"sum":"S"} -->'),
+      indent: fc.nat(3),
+      marker: fc.constantFrom('-', '*', '1.', '2.', '4)'),
+      blank: fc.boolean(),
+    });
+    const action = fc.constantFrom('clear', 'name', 'image', 'delete', 'child', 'parent', 'move', 'move2', 'unstyle');
+    interface Keyed {
+      key: string;
+      children: Keyed[];
+    }
+    const label = (n: OutlineNode) => n.title + (n.images.length ? '!' : '');
+    const plain = (n: OutlineNode): Keyed => ({
+      key: label(n),
+      children: n.children.map((ch) => plain(ch)),
+    });
+    fc.assert(
+      fc.property(
+        fc.array(itemArb, { minLength: 2, maxLength: 7 }),
+        fc.boolean(),
+        action,
+        pickArb,
+        fc.nat(),
+        (items, tabs, act, pick, more) => {
+          let md = '';
+          let prev = { depth: -1, empty: false };
+          items.forEach((it, i) => {
+            const depth = Math.min(it.indent, prev.depth + 1);
+            const deeper = depth > prev.depth && i > 0;
+            // An item without a name has its children directly under it, any other weak item a blank line above.
+            if (i > 0 && !(deeper && prev.empty) && (deeper || it.blank)) md += '\n';
+            md +=
+              (tabs ? '\t' : '   ').repeat(depth) + `${it.marker} ${it.name.replace('k', `k${i}`)}`.trimEnd() + '\n';
+            prev = { depth, empty: !it.name };
+          });
+          const tree = outline(md);
+          const nodes = allNodes(tree).slice(1);
+          fc.pre(nodes.length === items.length);
+          const node = nodes[pick.a % nodes.length];
+          const target = nodes[pick.b % nodes.length];
+          const other = nodes[more % nodes.length];
+          const keep = new Map<OutlineNode, Keyed>();
+          const copy = (n: OutlineNode): Keyed => {
+            const k = { key: label(n), children: n.children.map(copy) };
+            keep.set(n, k);
+            return k;
+          };
+          const want = copy(tree);
+          const parentOf = (n: OutlineNode) => [...keep].find(([, k]) => k.children.includes(keep.get(n)!))![1];
+          const me = keep.get(node)!;
+          const run = () => {
+            switch (act) {
+              case 'clear':
+                me.key = node.images.length ? '!' : '';
+                return renameNode(md, tree, node.id, '');
+              case 'name':
+                me.key = 'new' + (node.images.length ? '!' : '');
+                return renameNode(md, tree, node.id, 'new');
+              case 'image':
+                me.key = node.title + '!';
+                return setNodeImage(md, tree, node.id, 'z.png');
+              case 'unstyle':
+                return changeStyles(md, tree, [node.id], () => ({}));
+              case 'child':
+                me.children.push({ key: 'new', children: [] });
+                return addChild(md, tree, node.id, 'new');
+              case 'parent': {
+                const list = parentOf(node).children;
+                list.splice(list.indexOf(me), 1, { key: 'new', children: [me] });
+                return addParent(md, tree, node.id, 'new');
+              }
+              case 'delete': {
+                const list = parentOf(node).children;
+                list.splice(list.indexOf(me), 1);
+                return deleteNode(md, tree, node.id);
+              }
+              default: {
+                const ids = act === 'move' ? [node.id] : [node.id, other.id];
+                const top = nodes.filter(
+                  (n) =>
+                    ids.includes(n.id) && !nodes.some((o) => o !== n && ids.includes(o.id) && allNodes(o).includes(n)),
+                );
+                if (top.some((n) => allNodes(n).slice(1).includes(target))) return null;
+                let last = keep.get(target)!;
+                for (const n of top.filter((t) => t !== target)) {
+                  const from = parentOf(n).children;
+                  const k = keep.get(n)!;
+                  from.splice(from.indexOf(k), 1);
+                  if (pick.kind === 'child') keep.get(target)!.children.push(k);
+                  else {
+                    const list = parentOf(target).children;
+                    const at = list.indexOf(pick.kind === 'after' ? last : keep.get(target)!);
+                    list.splice(pick.kind === 'after' ? at + 1 : at, 0, k);
+                  }
+                  last = k;
+                }
+                return moveNodes(md, tree, ids, { kind: pick.kind, targetId: target.id });
+              }
+            }
+          };
+          const result = run();
+          if (!result) return;
+          expect(applyEdit(md, result.edit)).toBe(result.text);
+          expect(plain(outline(result.text)), JSON.stringify([act, node.id, md, result.text])).toEqual(want);
         },
       ),
       RUNS,
