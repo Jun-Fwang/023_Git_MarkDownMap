@@ -1224,8 +1224,7 @@ function EmptyDocument({ onNewFile, onOpenFile }: { onNewFile: () => void; onOpe
       {!isDesktop && <p className="hint">브라우저에서 실행 중이라 실제 디스크 대신 데모 폴더를 보여줍니다.</p>}
       <p className="hint">
         <kbd>Ctrl</kbd>+<kbd>N</kbd> 새 파일 · <kbd>Ctrl</kbd>+<kbd>O</kbd> 열기 · <kbd>Ctrl</kbd>+<kbd>S</kbd> 저장 ·{' '}
-        <kbd>Ctrl</kbd>+<kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> 모드 · <kbd>Ctrl</kbd>+<kbd>\</kbd> 화면 나누기 ·{' '}
-        <kbd>Ctrl</kbd>+<kbd>B</kbd> 폴더 탐색기
+        <kbd>Ctrl</kbd>+<kbd>\</kbd> 화면 나누기 · <kbd>Ctrl</kbd>+<kbd>E</kbd> 폴더 탐색기
       </p>
     </div>
   );

@@ -236,13 +236,18 @@ test('the map knows its place after the explorer opens', async ({ page }) => {
   await waitForNode(page, '나');
   const shown = () => page.locator('.mindmap-canvas').evaluate((e) => e.getBoundingClientRect().left);
   const before = await shown();
-  await page.keyboard.press('Control+b');
+  await page.keyboard.press('Control+e');
   await expect.poll(shown).not.toBe(before);
   await page.waitForTimeout(300);
   const [a, b] = [(await node(page, '나').boundingBox())!, (await node(page, '가').boundingBox())!];
   await page.mouse.move(a.x + 8, a.y + 8);
   await page.mouse.down();
   await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  await setMode(page, 'editor');
+  expect(await sourceText(page)).toBe('# 뿌리\n\n- 가\n  - 나\n');
+});
 
 test('a map with a folded node can be saved as a picture', async ({ page }) => {
   await openMap(page, '# 뿌리\n\n- 가\n  - 가1\n- 나\n');
