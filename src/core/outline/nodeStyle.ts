@@ -18,6 +18,9 @@ export interface NodeStyle {
   shape?: NodeShape;
   /** Shown width of the node's image in CSS pixels (its own size, up to a limit, when absent). */
   iw?: number;
+  /** Name of the summary the node is gathered into, and of the frame around it (groups.ts). */
+  sum?: string;
+  frame?: string;
 }
 
 export const IMAGE_WIDTH = { min: 24, max: 1200 };
@@ -39,6 +42,10 @@ export function parseStyleComment(html: string): NodeStyle | null {
   return cleanStyle(raw);
 }
 
+/** One line of typed text, or undefined when there is none. */
+const line = (value: unknown) =>
+  (typeof value === 'string' && value.replace(/\s+/g, ' ').trim().slice(0, 200)) || undefined;
+
 /** Keeps only valid fields, in the order they are written to the file. */
 export function cleanStyle(raw: unknown): NodeStyle {
   if (!raw || typeof raw !== 'object') return {};
@@ -50,6 +57,10 @@ export function cleanStyle(raw: unknown): NodeStyle {
     style.shape = r.shape as NodeShape;
   }
   if (typeof r.iw === 'number' && r.iw >= IMAGE_WIDTH.min && r.iw <= IMAGE_WIDTH.max) style.iw = Math.round(r.iw);
+  const sum = line(r.sum);
+  if (sum) style.sum = sum;
+  const frame = line(r.frame);
+  if (frame) style.frame = frame;
   return style;
 }
 

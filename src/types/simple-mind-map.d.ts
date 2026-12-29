@@ -6,6 +6,11 @@ declare module 'simple-mind-map' {
   export interface MindMapNodeInstance {
     uid: string;
     group: { node: SVGGElement };
+    /** Side of the root the node is on ("left" / "right") in the mind-map layout. */
+    dir?: string;
+    children: MindMapNodeInstance[];
+    /** Summary nodes of this node's children. */
+    _generalizationList?: { generalizationNode: MindMapNodeInstance | null }[];
     getData(key: string): unknown;
   }
 
@@ -28,7 +33,11 @@ declare module 'simple-mind-map' {
   export default class MindMap {
     constructor(opt: MindMapOptions);
     static usePlugin(plugin: unknown, opt?: unknown): typeof MindMap;
+    /** The group that holds everything drawn, moved and scaled as one. */
+    draw: { node: SVGGElement };
     renderer: {
+      root: MindMapNodeInstance | null;
+      layout: unknown;
       findNodeByUid(uid: string): MindMapNodeInstance | null;
       /** Selected nodes, updated at once (the node_active event follows on a timer). */
       activeNodeList: MindMapNodeInstance[];
@@ -66,4 +75,19 @@ declare module 'simple-mind-map' {
 declare module 'simple-mind-map/src/plugins/Drag.js' {
   const Drag: unknown;
   export default Drag;
+}
+
+declare module 'simple-mind-map/src/plugins/Select.js' {
+  const Select: unknown;
+  export default Select;
+}
+
+declare module 'simple-mind-map/src/layouts/MindMap.js' {
+  const Layout: { prototype: object };
+  export default Layout;
+}
+
+declare module 'simple-mind-map/src/layouts/LogicalStructure.js' {
+  const Layout: { prototype: object };
+  export default Layout;
 }

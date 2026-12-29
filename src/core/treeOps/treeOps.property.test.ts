@@ -16,8 +16,11 @@ import {
   applyEdit,
   copyNodes,
   deleteNode,
+  deleteNodes,
   duplicateNode,
+  groupNodes,
   moveNode,
+  moveNodes,
   pasteNodes,
   renameNode,
   shiftNode,
@@ -282,6 +285,59 @@ describe('treeOps properties', () => {
         expect(applyEdit(md, result.edit)).toBe(result.text);
         expect(forest(outline(result.text))).toEqual(expected);
         bodiesStayWithTheirNodes(result.text);
+      }),
+      RUNS,
+    );
+  });
+
+  it('moveNodes / deleteNodes == the same on a plain tree, also with images, frames and empty names', () => {
+    const several = fc.uniqueArray(fc.nat({ max: 11 }), { minLength: 1, maxLength: 5 });
+    fc.assert(
+      fc.property(docArb, several, pickArb, fc.boolean(), (plain, picks, pick, framed) => {
+        let md = plain;
+        const ids = [...new Set(picks.map((p) => allNodes(outline(md))[p % allNodes(outline(md)).length].id))];
+        if (framed) md = groupNodes(md, outline(md), ids, 'frame', '틀')?.text ?? md;
+        const tree = outline(md);
+        const nodes = allNodes(tree);
+        const listed = nodes.filter((n) => ids.includes(n.id) && n.kind !== 'root');
+        const top = listed.filter((n) => !listed.some((o) => o !== n && allNodes(o).includes(n)));
+        const target = nodes[pick.b % nodes.length];
+        if (ids.includes('root')) return; // everything is inside the root
+
+        const gone = structuredClone(forest(tree));
+        for (const n of top) {
+          const at = locate(gone, n.title)!;
+          at.list.splice(at.index, 1);
+        }
+        const deleted = deleteNodes(md, tree, ids)!;
+        expect(applyEdit(md, deleted.edit)).toBe(deleted.text);
+        expect(forest(outline(deleted.text))).toEqual(gone);
+        bodiesStayWithTheirNodes(deleted.text);
+
+        const moving = top.filter((n) => n !== target);
+        const result = moveNodes(md, tree, ids, { kind: pick.kind, targetId: target.id });
+        if (
+          !moving.length ||
+          moving.some((n) => allNodes(n).includes(target)) ||
+          (pick.kind !== 'child' && target.kind === 'root')
+        ) {
+          expect(result).toBeNull();
+          return;
+        }
+        let expected = forest(tree);
+        let last = target;
+        for (const n of moving) {
+          expected = plainMove(expected, n.title, pick.kind, pick.kind === 'after' ? last : target);
+          last = n;
+        }
+        if (!result) {
+          expect(expected).toEqual(forest(tree));
+          return;
+        }
+        expect(applyEdit(md, result.edit)).toBe(result.text);
+        expect(result.text).not.toMatch(/[\uE100-\uE103]/);
+        expect(forest(outline(result.text))).toEqual(expected);
+        expect(bodiesStayWithTheirNodes(result.text)).toBe(bodiesStayWithTheirNodes(md));
       }),
       RUNS,
     );

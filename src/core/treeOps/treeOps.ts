@@ -13,6 +13,7 @@
  *   becomes nested list items, its body indented into the item.
  * - Next to a heading → a heading at that heading's level.
  */
+import { freeGroupName, GROUP_KINDS, groupsOf, withoutGroup, type GroupKind } from '../outline/groups';
 import { styleComment, type NodeStyle } from '../outline/nodeStyle';
 import { allNodes, buildOutline, findNodeAtOffset, type OutlineNode, type Range } from '../outline/outline';
 
@@ -227,7 +228,23 @@ export function duplicateNode(text: string, root: OutlineNode, id: string): Tree
 
 /** Markdown of nodes with everything under them, for the clipboard. Nodes inside another listed node are not repeated. */
 export function copyNodes(text: string, root: OutlineNode, ids: string[]): string {
-  return topmost(root, ids)
+  const listed = topmost(root, ids);
+  // A summary or frame is only copied with all of its nodes.
+  const partial = new Set<string>();
+  for (const n of listed) {
+    const siblings = findParent(root, n.id)?.children ?? [];
+    for (const kind of GROUP_KINDS) {
+      const name = n.style?.[kind];
+      if (name && siblings.some((s) => s.style?.[kind] === name && !listed.includes(s))) partial.add(n.id + kind);
+    }
+  }
+  if (partial.size) {
+    const bare = changeStyles(text, root, ids, (style, n) =>
+      GROUP_KINDS.reduce((s, kind) => (partial.has(n.id + kind) ? withoutGroup(s, kind) : s), style),
+    );
+    if (bare) return copyNodes(bare.text, buildOutline(bare.text, root.title), ids);
+  }
+  return listed
     .map((n) => {
       if (n.kind === 'listItem') return reindentListItem(text, n, 0, listInfo(text, n).marker);
       return text.slice(n.sectionRange[0], n.sectionRange[1]).trim();
@@ -250,6 +267,23 @@ export function pasteNodes(text: string, root: OutlineNode, parentId: string, cl
   // Text above the first heading or list would be lost: read every line as a node instead.
   if (tree.depth === 0 && (tree.bodyRanges.length > 0 || !tree.children.length)) {
     source = linesToList(source);
+    tree = buildOutline(source, '');
+  }
+  // Pasted groups must not grow into the ones the parent has.
+  const parentNode = findById(root, parentId)!;
+  const tops = tree.depth === 0 ? tree.children : [tree];
+  const bare = changeStyles(
+    source,
+    tree,
+    tops.map((n) => n.id),
+    (style) =>
+      GROUP_KINDS.reduce(
+        (s, kind) => (groupsOf(parentNode, kind).some((g) => g.name === s[kind]) ? withoutGroup(s, kind) : s),
+        style,
+      ),
+  );
+  if (bare) {
+    source = bare.text;
     tree = buildOutline(source, '');
   }
   let next = text;
@@ -289,11 +323,167 @@ export function deleteNode(text: string, root: OutlineNode, id: string): TreeOpR
   return finish(text, joinAfterRemoval(text.slice(0, s), text.slice(e), node.kind === 'heading'), focus);
 }
 
+/** Removes several nodes as one edit. */
+export function deleteNodes(text: string, root: OutlineNode, ids: string[]): TreeOpResult | null {
+  const gone = topmost(root, ids).filter((n) => n.kind !== 'root');
+  if (!gone.length) return null;
+  // From the last one up, so the places of the others stay the same.
+  let next = text;
+  for (const node of [...gone].reverse()) {
+    const [s, e] = blockRange(text, node);
+    next = joinAfterRemoval(next.slice(0, s), next.slice(e), node.kind === 'heading');
+  }
+  return finish(text, next, deleteNode(text, root, gone[0].id)!.focus);
+}
+
 /**
  * Moves a node (with its body and subtree) next to or under another node.
  * Returns null for impossible moves (the root, onto itself or into its own subtree).
  */
 export function moveNode(text: string, root: OutlineNode, id: string, target: DropTarget): TreeOpResult | null {
+  return moveNodes(text, root, [id], target);
+}
+
+/**
+ * Moves several nodes, in document order, as one edit. Nodes taken away from the others of
+ * their summary or frame leave it; a group moved as a whole stays together.
+ */
+export function moveNodes(text: string, root: OutlineNode, ids: string[], target: DropTarget): TreeOpResult | null {
+  const moving = topmost(root, ids).filter((n) => n.kind !== 'root' && n.id !== target.targetId);
+  const targetNode = findById(root, target.targetId);
+  if (!targetNode || moving.some((n) => isDescendant(n, targetNode))) return null;
+  const grouped = moving.some((n) => n.style?.sum || n.style?.frame);
+  if (!moving.length || (target.kind !== 'child' && targetNode.kind === 'root')) return null;
+  if (moving.length === 1 && !grouped) return moveOne(text, root, moving[0].id, target);
+
+  // Ids change with every move, so the nodes are marked for the time being.
+  const marks = markNodes(text, root, [...moving.map((n) => n.id), target.targetId]);
+  let { text: now, outline } = marks;
+  const targetMark = moving.length;
+  let last = targetMark;
+  let moved = false;
+  moving.forEach((_, i) => {
+    const to = target.kind === 'after' ? last : targetMark;
+    const result = moveOne(now, outline, marks.find(outline, now, i)!.id, {
+      kind: target.kind,
+      targetId: marks.find(outline, now, to)!.id,
+    });
+    last = i;
+    if (!result) return;
+    moved = true;
+    now = result.text;
+    outline = buildOutline(now, root.title);
+  });
+  if (!moved) return null;
+
+  const membersBefore = (n: OutlineNode, kind: GroupKind) =>
+    (findParent(root, n.id)?.children ?? []).filter((c) => c.style?.[kind] && c.style[kind] === n.style?.[kind]);
+  const landed = moving.map((_, i) => marks.find(outline, now, i)!);
+  const settled = changeStyles(
+    now,
+    outline,
+    landed.map((n) => n.id),
+    (style, n) =>
+      GROUP_KINDS.reduce((s, kind) => {
+        const name = s[kind];
+        if (!name) return s;
+        const siblings = findParent(outline, n.id)!.children;
+        const stayed = siblings.filter((c) => c.style?.[kind] === name && !landed.includes(c));
+        const wasWhole = membersBefore(moving[landed.indexOf(n)], kind).every((m) => moving.includes(m));
+        if (wasWhole && !stayed.length) return s;
+        // Next to a member, directly or through others that moved along.
+        const at = siblings.indexOf(n);
+        for (const step of [-1, 1]) {
+          for (let i = at + step; siblings[i]?.style?.[kind] === name; i += step) {
+            if (stayed.includes(siblings[i])) return s;
+          }
+        }
+        return withoutGroup(s, kind);
+      }, style),
+  );
+  if (settled) {
+    now = settled.text;
+    outline = buildOutline(now, root.title);
+  }
+  const first = marks.find(outline, now, 0)!.sectionRange[0];
+  const next = marks.strip(now);
+  return next === text ? null : finish(text, next, marks.strip(now.slice(0, first)).length);
+}
+
+/** Labels nodes in the text itself, to find them again after moves; `strip` takes the labels off. */
+function markNodes(text: string, root: OutlineNode, ids: string[]) {
+  // Without this a document with two `#` headings would get a new root on the way, when
+  // only one of them is left at the top.
+  const holdRoot = root.depth === 0 ? '<!--\uE104-->\n' : '';
+  const strip = (t: string) => {
+    const bare = t.replace(/ ?\uE102\d+\uE103|\uE100\d+\uE101/g, '');
+    if (!holdRoot || !bare.startsWith(holdRoot)) return bare;
+    const rest = bare.slice(holdRoot.length);
+    return text.startsWith('\n') ? rest : rest.replace(/^\n+/, '');
+  };
+  const edits = ids.flatMap((id, i): TextEdit[] => {
+    const n = findById(root, id)!;
+    const at = n.labelRange?.[0] ?? labelTail(n)?.[0];
+    if (at !== undefined) return [{ from: at, to: at, insert: `\uE100${i}\uE101` }];
+    // An empty item: the mark needs a space before it, taken off with it.
+    const edit = renameNode(text, root, id, `\uE102${i}\uE103`)?.edit;
+    return edit ? [edit] : []; // (the file name node has no line and is found by its id)
+  });
+  let marked = text;
+  for (const e of edits.sort((a, b) => b.from - a.from || b.to - a.to)) marked = applyEdit(marked, e);
+  marked = holdRoot + marked;
+  const outline = buildOutline(marked, root.title);
+  const find = (o: OutlineNode, _t: string, i: number) =>
+    allNodes(o).find((n) => new RegExp(`[\uE100\uE102]${i}[\uE101\uE103]`).test(n.title)) ??
+    (ids[i] === 'root' ? o : undefined);
+  return { text: marked, outline, find, strip };
+}
+
+/** Gathers nodes into a summary or a frame: per parent, all siblings from the first to the last one listed. */
+export function groupNodes(
+  text: string,
+  root: OutlineNode,
+  ids: string[],
+  kind: GroupKind,
+  name: string,
+): (TreeOpResult & { parentId: string; name: string }) | null {
+  const wanted = new Set(topmost(root, ids).map((n) => n.id));
+  const names = new Map<string, string>();
+  let main: { parentId: string; name: string } | null = null;
+  for (const parent of allNodes(root)) {
+    const at = parent.children.flatMap((c, i) => (wanted.has(c.id) ? [i] : []));
+    const members = at.length ? parent.children.slice(at[0], at[at.length - 1] + 1).filter(canHoldStyle) : [];
+    if (!members.length) continue;
+    const free = freeGroupName(parent, kind, name);
+    members.forEach((m) => names.set(m.id, free));
+    main ??= { parentId: parent.id, name: free };
+  }
+  const result = changeStyles(text, root, [...names.keys()], (style, n) => ({ ...style, [kind]: names.get(n.id) }));
+  return result && main && { ...result, ...main };
+}
+
+/** Renames a summary or frame, or takes it off its nodes (`name` null). */
+export function renameGroup(
+  text: string,
+  root: OutlineNode,
+  group: { kind: GroupKind; parentId: string; name: string },
+  name: string | null,
+): (TreeOpResult & { name: string | null }) | null {
+  const { kind } = group;
+  const parent = findById(root, group.parentId);
+  const members = parent?.children.filter((c) => c.style?.[kind] === group.name) ?? [];
+  if (!parent || !members.length || name === group.name) return null;
+  const free = name === null ? null : freeGroupName(parent, kind, name);
+  const result = changeStyles(
+    text,
+    root,
+    members.map((m) => m.id),
+    (style) => ({ ...style, [kind]: free ?? undefined }),
+  );
+  return result && { ...result, name: free };
+}
+
+function moveOne(text: string, root: OutlineNode, id: string, target: DropTarget): TreeOpResult | null {
   const node = findById(root, id);
   const targetNode = findById(root, target.targetId);
   if (!node || !targetNode || node.kind === 'root' || node === targetNode) return null;

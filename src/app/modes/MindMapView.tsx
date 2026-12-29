@@ -7,14 +7,24 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type Ref,
 } from 'react';
 import { flushSync } from 'react-dom';
 import MindMap, { type MindMapNodeInstance } from 'simple-mind-map';
 import Drag from 'simple-mind-map/src/plugins/Drag.js';
+import Select from 'simple-mind-map/src/plugins/Select.js';
 import './svgFastTranslate';
+import { groupId, groupsOf, parseGroupId, type GroupKind } from '../../core/outline/groups';
 import { dropTargetFromDrag, navigate, stableKeys, type Direction } from '../../core/outline/navigation';
-import { buildOutline, findNodeAtOffset, hasPreview, sliceRange, type OutlineNode } from '../../core/outline/outline';
+import {
+  allNodes,
+  buildOutline,
+  findNodeAtOffset,
+  hasPreview,
+  sliceRange,
+  type OutlineNode,
+} from '../../core/outline/outline';
 import { renderMarkdown } from '../../core/markdown/render';
 import {
   addChild,
@@ -25,13 +35,14 @@ import {
   chain,
   changeStyles,
   copyNodes,
-  deleteNode,
+  deleteNodes,
   duplicateNode,
-  moveNode,
+  groupNodes,
+  moveNodes,
   pasteNodes,
+  renameGroup,
   renameNode,
   setNodeImage,
-  setNodeStyle,
   shiftNode,
   type TextEdit,
   type TreeOpResult,
@@ -40,6 +51,7 @@ import { isTextInput } from '../dom';
 import { ImageBaseContext, showLocalImages, type ImageBase } from '../localImages';
 import { Icon } from '../Icon';
 import { BlockList, type EditFlushHandle } from './BlockList';
+import { drawFrames, markFrame } from './mapFrames';
 import { notifyCollapsed, type MindMapViewState, type PanelSize } from './mindMapViewState';
 import {
   branchStyle,
@@ -63,6 +75,7 @@ import { handleWheel, WheelClassifier } from './wheelGestures';
 // (aliased: the hooks lint rule treats any use* call as a React hook)
 const registerPlugin = MindMap.usePlugin.bind(MindMap);
 registerPlugin(Drag);
+registerPlugin(Select); // a box dragged on empty canvas selects the nodes in it
 
 const LAYOUTS = [
   ['mindMap', '마인드맵'],
@@ -82,11 +95,14 @@ const readLayout = (): Layout => {
   }
 };
 
+/** Names new summaries and frames get until they are named. */
+const GROUP_NAME: Record<GroupKind, string> = { sum: '요약', frame: '묶음' };
+
 /** Label for nodes created with Tab / Enter (renamed right away). */
 const NEW_TOPIC = '새 주제';
 
 const SHORTCUTS =
-  '클릭: 선택 · 끌기: 옮기기 · 우클릭 드래그: 화면 이동 · 휠: 확대/축소 · Tab: 하위 주제 · Enter/Shift+Enter: 아래/위에 주제 · Ctrl+Enter: 상위 주제 · 바로 글자 치기/F2/더블클릭: 이름 바꾸기 · Alt+↑↓: 순서 · Ctrl+C/X/V/D: 복사/잘라내기/붙여넣기/복제 · 사진: Ctrl+V 또는 끌어다 놓기 · Ctrl+/: 접기 · 노드 우클릭 또는 🎨: 색/스타일 · Delete: 삭제 · 방향키: 이동 · Ctrl+Z: 실행 취소';
+  '클릭: 선택 · 빈 곳에서 끌기/Ctrl+클릭/Shift+클릭: 여러 노드 선택 · 끌기: 옮기기 · Ctrl+]: 요약으로 묶기 · Ctrl+Shift+B: 테두리로 묶기 · 우클릭 드래그: 화면 이동 · 휠: 확대/축소 · Tab: 하위 주제 · Enter/Shift+Enter: 아래/위에 주제 · Ctrl+Enter: 상위 주제 · 바로 글자 치기/F2/더블클릭: 이름 바꾸기 · Alt+↑↓: 순서 · Ctrl+C/X/V/D: 복사/잘라내기/붙여넣기/복제 · 사진: Ctrl+V 또는 끌어다 놓기 · Ctrl+/: 접기 · 노드 우클릭 또는 🎨: 색/스타일 · Delete: 삭제 · 방향키: 이동 · Ctrl+Z: 실행 취소';
 
 /** The parts of the library's Drag plugin instance that MindMapView adjusts. */
 interface DragInternals {
@@ -136,6 +152,11 @@ function toMindMapData(node: OutlineNode, ctx: DataContext, branch = -1, level =
   // A node shown as a panel already displays its whole section, so its children are hidden.
   const panel = ctx.panels.has(key) && hasPreview(node);
   const panelSize = panel ? ctx.panelSizes.get(key) : undefined;
+  const open = !panel && !ctx.collapsed.has(key);
+  const summaries = open ? groupsOf(node, 'sum') : [];
+  const frames = open ? groupsOf(node, 'frame') : [];
+  // First-level nodes: the first half right of the root, the rest left, as in XMind.
+  const half = level === 0 ? sideSplit(node) : 0;
   const images = panel ? [] : node.images.map((i) => shownImage(i, node.style?.iw, ctx.imageBase, ctx.onImage));
   return {
     data: {
@@ -143,7 +164,18 @@ function toMindMapData(node: OutlineNode, ctx: DataContext, branch = -1, level =
       ...(images.length ? { images } : {}),
       uid: node.id,
       hasPreview: hasPreview(node),
-      expand: !panel && !ctx.collapsed.has(key),
+      expand: open,
+      ...(frames.length ? { frames } : {}),
+      ...(summaries.length
+        ? {
+            generalization: summaries.map((g) => ({
+              text: g.name,
+              uid: groupId(g),
+              range: [g.first, g.last],
+              summary: true,
+            })),
+          }
+        : {}),
       ...(panel ? { panelHtml: renderMarkdown(sliceRange(ctx.text, node.sectionRange)) } : {}),
       ...(panelSize ? { panelSize } : {}),
       ...branchStyle(ctx.theme, ctx.dark, branch, level),
@@ -151,8 +183,21 @@ function toMindMapData(node: OutlineNode, ctx: DataContext, branch = -1, level =
       ...(node.style?.bold ? { bold: true } : {}),
       ...(node.style?.bg ? { colored: true } : {}),
     },
-    children: node.children.map((c, i) => toMindMapData(c, ctx, level === 0 ? i : branch, level + 1)),
+    children: node.children.map((c, i) => {
+      const child = toMindMapData(c, ctx, level === 0 ? i : branch, level + 1);
+      if (level === 0) child.data.dir = i < half ? 'right' : 'left';
+      return child;
+    }),
   };
+}
+
+/** How many first-level nodes go right of the root: half of them, without splitting a group. */
+function sideSplit(root: OutlineNode): number {
+  let split = Math.ceil(root.children.length / 2);
+  for (const g of [...groupsOf(root, 'sum'), ...groupsOf(root, 'frame')]) {
+    if (g.first < split && split <= g.last) split = split - g.first < g.last + 1 - split ? g.first : g.last + 1;
+  }
+  return split || root.children.length;
 }
 
 /** A node's label as the user edits it: its markdown on one line. */
@@ -167,6 +212,36 @@ const indexById = (node: OutlineNode, map = new Map<string, OutlineNode>()) => {
   node.children.forEach((c) => indexById(c, map));
   return map;
 };
+
+/** Siblings from one node to another, starting at the first; null when they have different parents. */
+function siblingsBetween(from: string, to: string): string[] | null {
+  const parent = parentId(from);
+  if (parent === null || parentId(to) !== parent) return null;
+  const at = (id: string) => Number(id.slice(id.lastIndexOf('/') + 1));
+  const [a, b] = [at(from), at(to)];
+  return Array.from({ length: Math.abs(b - a) + 1 }, (_, i) => `${parent}/${a + (a < b ? i : -i)}`);
+}
+
+/** Everything on the canvas by id, summary nodes too. */
+function drawnNodes(map: MindMap): Map<string, MindMapNodeInstance> {
+  const drawn = new Map<string, MindMapNodeInstance>();
+  const walk = (node: MindMapNodeInstance) => {
+    drawn.set(String(node.getData('uid')), node);
+    node._generalizationList?.forEach((g) => {
+      if (g.generalizationNode) drawn.set(String(g.generalizationNode.getData('uid')), g.generalizationNode);
+    });
+    node.children.forEach(walk);
+  };
+  if (map.renderer.root) walk(map.renderer.root);
+  return drawn;
+}
+
+/** The element of a node or summary, or the label of a frame. */
+function drawnElement(map: MindMap, id: string): Element | null {
+  if (parseGroupId(id)?.kind !== 'frame') return map.renderer.findNodeByUid(id)?.group?.node ?? null;
+  const frames = [...map.draw.node.querySelectorAll<SVGGElement>('.mm-frame')];
+  return frames.find((g) => g.dataset.group === id)?.querySelector('.mm-frame-label') ?? null;
+}
 
 // Must match .mindmap-card in styles.css.
 const CARD_WIDTH = 340;
@@ -231,9 +306,31 @@ export function MindMapView({
   // Latest values for the library callbacks, which are registered once.
   const themeRef = useRef<MindMapThemeName>(readMindMapTheme());
   const imageBase = useContext(ImageBaseContext);
-  const latest = useRef({ text, outline, nodesById, keys, fileName, onEdit, onAnchorChange, getInitialAnchor, dark, imageBase });
+  const latest = useRef({
+    text,
+    outline,
+    nodesById,
+    keys,
+    fileName,
+    onEdit,
+    onAnchorChange,
+    getInitialAnchor,
+    dark,
+    imageBase,
+  });
   useEffect(() => {
-    latest.current = { text, outline, nodesById, keys, fileName, onEdit, onAnchorChange, getInitialAnchor, dark, imageBase };
+    latest.current = {
+      text,
+      outline,
+      nodesById,
+      keys,
+      fileName,
+      onEdit,
+      onAnchorChange,
+      getInitialAnchor,
+      dark,
+      imageBase,
+    };
   });
 
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -241,9 +338,9 @@ export function MindMapView({
   const mapRef = useRef<MindMap | null>(null);
   const [layout, setLayout] = useState<Layout>(readLayout);
   const [theme, setTheme] = useState<MindMapThemeName>(readMindMapTheme);
-  /** Selected node (for the 🎨 button); the keyboard uses the library's live selection. */
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [palette, setPalette] = useState<{ id: string; left: number; top: number } | null>(null);
+  /** Selected nodes (for the toolbar); the keyboard uses the library's live selection. */
+  const [selection, setSelection] = useState<string[]>([]);
+  const [palette, setPalette] = useState<{ ids: string[]; left: number; top: number } | null>(null);
   const [cards, setCards] = useState<Card[]>([]);
   const [rename, setRename] = useState<Rename | null>(null);
   /**
@@ -287,7 +384,11 @@ export function MindMapView({
       onImage: () => imageReady.current(),
     });
   }, []);
-  const selected = useRef<string | null>(null);
+  const selected = useRef<string[]>([]);
+  /** The selected frame; the library knows nothing of frames. */
+  const activeFrame = useRef<string | null>(null);
+  /** Ends of the selection Shift+arrows and Shift+click extend. */
+  const extent = useRef<{ from: string; to: string } | null>(null);
   /**
    * Node to select (and maybe rename) after the next redraw. `anchor`: where the node's
    * top-left corner was on screen; the view is moved so it stays there (a resized panel
@@ -295,6 +396,8 @@ export function MindMapView({
    */
   const pending = useRef<{
     id: string;
+    /** More nodes to select with it. */
+    also?: string[];
     rename: boolean;
     anchor?: { left: number; top: number };
   } | null>(null);
@@ -326,10 +429,10 @@ export function MindMapView({
   // ----- geometry ---------------------------------------------------------------------
 
   const nodeRect = useCallback((id: string) => {
-    const node = mapRef.current?.renderer.findNodeByUid(id);
+    const el = mapRef.current && drawnElement(mapRef.current, id);
     const box = canvasRef.current?.getBoundingClientRect();
-    if (!node || !box) return null;
-    const r = node.group.node.getBoundingClientRect();
+    if (!el || !box) return null;
+    const r = el.getBoundingClientRect();
     return { left: r.left - box.left, top: r.top - box.top, width: r.width, height: r.height, box };
   }, []);
 
@@ -403,36 +506,56 @@ export function MindMapView({
   const catchKeys = useCallback(() => {
     const at = document.activeElement;
     if (window.getSelection()?.isCollapsed === false) return; // text marked in a preview
-    if (!isFocusedPane() || fullscreenRef.current || isTextInput(at) || at?.closest('.mm-palette, [role="dialog"]')) return;
+    if (!isFocusedPane() || fullscreenRef.current || isTextInput(at) || at?.closest('.mm-palette, [role="dialog"]'))
+      return;
     inputRef.current?.focus();
   }, [isFocusedPane]);
 
-  const selectNode = useCallback((id: string, ensureVisible: boolean) => {
-    const map = mapRef.current;
-    const node = map?.renderer.findNodeByUid(id);
-    if (!map || !node) return;
-    map.renderer.clearActiveNodeList();
-    map.renderer.addNodeToActiveList(node);
-    map.renderer.emitNodeActiveEvent(node);
-    catchKeys();
-    if (ensureVisible) {
-      const r = node.group.node.getBoundingClientRect();
-      const box = canvasRef.current!.getBoundingClientRect();
-      if (r.left < box.left || r.right > box.right || r.top < box.top || r.bottom > box.bottom) {
-        map.renderer.moveNodeToCenter(node, false);
+  /** Selects nodes (or one summary or frame); `ensureVisible` moves the map to the last one. */
+  const selectNodes = useCallback(
+    (ids: string[], ensureVisible: boolean) => {
+      const map = mapRef.current;
+      if (!map) return;
+      const frame = ids.length === 1 && parseGroupId(ids[0])?.kind === 'frame' ? ids[0] : null;
+      const drawn = ids.length > 1 ? drawnNodes(map) : null;
+      const nodes = ids.flatMap((id) => (drawn ? drawn.get(id) : map.renderer.findNodeByUid(id)) ?? []);
+      if (!nodes.length && !frame) return;
+      activeFrame.current = frame;
+      markFrame(map, frame);
+      map.renderer.clearActiveNodeList();
+      nodes.forEach((n) => map.renderer.addNodeToActiveList(n));
+      if (frame) {
+        map.renderer.emitNodeActiveEvent(null);
+        selected.current = [frame];
+        setSelection([frame]);
+      } else map.renderer.emitNodeActiveEvent(nodes[nodes.length - 1]);
+      catchKeys();
+      const node = nodes[nodes.length - 1];
+      if (ensureVisible && node) {
+        const r = node.group.node.getBoundingClientRect();
+        const box = canvasRef.current!.getBoundingClientRect();
+        if (r.left < box.left || r.right > box.right || r.top < box.top || r.bottom > box.bottom) {
+          map.renderer.moveNodeToCenter(node, false);
+        }
       }
-    }
-  }, [catchKeys]);
+    },
+    [catchKeys],
+  );
+  const selectNode = useCallback(
+    (id: string, ensureVisible: boolean) => selectNodes([id], ensureVisible),
+    [selectNodes],
+  );
 
   const startRename = useCallback(
     (id: string, typed = false): boolean => {
       const { text, nodesById } = latest.current;
       const node = nodesById.get(id);
+      const group = parseGroupId(id);
       // The virtual root is the file name, not text in the document.
-      if (!node || (node.kind === 'root' && node.depth === 0)) return false;
+      if (!group && (!node || (node.kind === 'root' && node.depth === 0))) return false;
       const r = nodeRect(id);
       if (!r) return false;
-      const initial = labelText(text, node);
+      const initial = group ? group.name : labelText(text, node!);
       const box = { left: r.left, top: r.top, width: Math.max(r.width + 24, 180), height: r.height };
       // At once: until the box is open, the next key would go to the map.
       flushSync(() => setRename({ id, initial, typed, ...box }));
@@ -441,12 +564,18 @@ export function MindMapView({
     [nodeRect],
   );
 
-  /** Applies a treeOps result to the document and remembers which node to select afterwards. */
-  const apply = useCallback((result: TreeOpResult | null, thenRename = false) => {
+  /**
+   * Applies a treeOps result to the document and remembers what to select afterwards:
+   * `keep` (ids in the new document), else the node the result points at.
+   */
+  const apply = useCallback((result: TreeOpResult | null, thenRename = false, keep?: string[]) => {
     const { text, fileName, onEdit } = latest.current;
     if (!result || result.text === text) return;
-    const next = buildOutline(result.text, fileName);
-    pending.current = { id: findNodeAtOffset(next, result.focus).id, rename: thenRename };
+    if (keep?.length) pending.current = { id: keep[0], also: keep.slice(1), rename: thenRename };
+    else {
+      const next = buildOutline(result.text, fileName);
+      pending.current = { id: findNodeAtOffset(next, result.focus).id, rename: thenRename };
+    }
     awaiting.current = result.text;
     asked.current++;
     redrawing.current = true;
@@ -471,12 +600,23 @@ export function MindMapView({
   const commitName = useCallback(
     (id: string, value: string, then?: RenameEnd) => {
       const { text, outline, nodesById } = latest.current;
+      const group = parseGroupId(id);
+      if (group) {
+        const name = value.replace(/\s+/g, ' ').trim().slice(0, 180);
+        const result = name ? renameGroup(text, outline, group, name) : null;
+        if (result?.name) apply(result, false, [groupId({ ...group, name: result.name })]);
+        if (then === 'blur') pending.current = null;
+        return;
+      }
       const node = nodesById.get(id);
       if (!node) return;
       const renamed = value === labelText(text, node) ? null : renameNode(text, outline, id, value);
       if (then === 'child') {
         reveal(id);
-        apply(chain(text, outline, renamed, (t, o) => addChild(t, o, id, NEW_TOPIC)), true);
+        apply(
+          chain(text, outline, renamed, (t, o) => addChild(t, o, id, NEW_TOPIC)),
+          true,
+        );
         return;
       }
       apply(renamed);
@@ -494,13 +634,14 @@ export function MindMapView({
     [rename, commitName],
   );
 
-  /** Opens the style palette for a node at a canvas position, kept inside the canvas. */
-  const openPalette = useCallback((id: string, left: number, top: number) => {
-    const n = latest.current.nodesById.get(id);
+  /** Opens the palette for nodes, a summary or a frame at a canvas position, kept inside the canvas. */
+  const openPalette = useCallback((ids: string[], left: number, top: number) => {
+    const { nodesById } = latest.current;
+    const able = ids.filter((id) => parseGroupId(id) || (nodesById.has(id) && canHoldStyle(nodesById.get(id)!)));
     const box = canvasRef.current?.getBoundingClientRect();
-    if (!n || !canHoldStyle(n) || !box) return;
+    if (!able.length || !box) return;
     setPalette({
-      id,
+      ids: able,
       left: Math.max(8, Math.min(left, box.width - PALETTE_SIZE.width - 8)),
       top: Math.max(8, Math.min(top, box.height - PALETTE_SIZE.height - 8)),
     });
@@ -560,6 +701,14 @@ export function MindMapView({
       clearTimeout(imageTimer);
       imageTimer = setTimeout(onFoldElsewhere, 30);
     };
+    const frameActions = {
+      onSelect: (id: string) => selectNode(id, false),
+      onRename: (id: string) => startRename(id),
+      onMenu: (id: string, e: MouseEvent) => {
+        const box = canvasRef.current?.getBoundingClientRect();
+        if (box) openPalette([id], e.clientX - box.left, e.clientY - box.top);
+      },
+    };
     const onRenderStart = () => {
       started.current = asked.current;
     };
@@ -567,6 +716,7 @@ export function MindMapView({
       if (started.current !== asked.current) return; // newer data is waiting to be drawn
       redrawing.current = false;
       awaiting.current = null;
+      if (map) drawFrames(map, activeFrame.current, frameActions);
       if (redrawAfterRender) {
         redrawAfterRender = false;
         redraw();
@@ -597,12 +747,12 @@ export function MindMapView({
           map?.view.translateXY(next.anchor.left - r.left, next.anchor.top - r.top);
         }
         // A resized panel stays put even if it now reaches past the window edge.
-        selectNode(next.id, !next.anchor);
-      } else if (selected.current && latest.current.nodesById.has(selected.current)) {
-        selectNode(selected.current, false);
+        selectNodes([next.id, ...(next.also ?? [])], !next.anchor && !next.also?.length);
+      } else if (selected.current.length) {
+        selectNodes(selected.current, false);
       }
       // Letters typed meanwhile are the start of the name.
-      const id = next?.id ?? selected.current;
+      const id = next?.id ?? (selected.current.length === 1 ? selected.current[0] : null);
       const typed = !!inputRef.current?.held();
       if (id && (typed || next?.rename) && !startRename(id, typed)) inputRef.current?.clear();
     };
@@ -663,31 +813,66 @@ export function MindMapView({
         hoverRectPadding: 3,
         beforeDragEnd: ({ overlapNodeUid, prevNodeUid, nextNodeUid, beingDragNodeList }) => {
           const target = dropTargetFromDrag({ overlapNodeUid, prevNodeUid, nextNodeUid });
-          if (target && beingDragNodeList.length === 1) {
+          if (target && !parseGroupId(target.targetId)) {
             const { text, outline } = latest.current;
-            const result = moveNode(text, outline, String(beingDragNodeList[0].getData('uid')), target);
+            const ids = beingDragNodeList.map((n) => String(n.getData('uid')));
+            const result = moveNodes(text, outline, ids, target);
             // After the library has finished its own drag cleanup.
             setTimeout(() => apply(result), 0);
           }
           return true; // always cancel the library's own move
         },
       });
-      map.on('node_active', (node) => {
-        if (!node && redrawing.current) return; // cleared by the redraw, not by the user
-        const id = node ? String((node as MindMapNodeInstance).getData('uid')) : null;
-        selected.current = id;
-        setSelectedId(id);
-        const n = id ? latest.current.nodesById.get(id) : undefined;
+      map.on('node_active', (_, list) => {
+        const ids = (list as MindMapNodeInstance[]).map((n) => String(n.getData('uid')));
+        if (!ids.length && (redrawing.current || activeFrame.current)) return; // not cleared by the user
+        if (ids.length && activeFrame.current) {
+          activeFrame.current = null;
+          markFrame(map!, null);
+        }
+        selected.current = ids;
+        setSelection(ids);
+        const n = latest.current.nodesById.get(ids[ids.length - 1]);
         if (n) latest.current.onAnchorChange(n.sectionRange[0]);
         if (n) catchKeys();
       });
       map.on('node_dblclick', (node) => startRename(String((node as MindMapNodeInstance).getData('uid'))));
+      map.on('node_click', (node, e) => {
+        // Shift+click: every sibling from the selected node to this one.
+        const { shiftKey, ctrlKey } = e as MouseEvent;
+        const to = String((node as MindMapNodeInstance).getData('uid'));
+        // The live selection: `selected` learns of a change on the library's timer.
+        const now = map!.renderer.activeNodeList.map((n) => String(n.getData('uid')));
+        if (!shiftKey || !now.length) {
+          extent.current = null;
+          // A plain click on one of several selected nodes leaves only that one (the library
+          // does nothing for a node that is selected already).
+          if (!ctrlKey && now.length > 1 && now.includes(to)) selectNodes([to], false);
+          return;
+        }
+        // At once, not on a timer: a key may follow before it. The library then finds the
+        // clicked node selected and leaves the selection alone.
+        const from = extent.current?.from ?? now[0];
+        extent.current = { from, to };
+        selectNodes(siblingsBetween(from, to) ?? [...now.filter((id) => id !== to), to], false);
+      });
+      map.on('draw_click', () => {
+        if (!activeFrame.current) return;
+        activeFrame.current = null;
+        markFrame(map!, null);
+        selected.current = [];
+        setSelection([]);
+      });
       // Right-click on a node: its style palette at the pointer (the library selects the node first).
       map.on('node_contextmenu', (e, node) => {
         const ev = e as MouseEvent;
         const box = canvasRef.current?.getBoundingClientRect();
         if (!box) return;
-        openPalette(String((node as MindMapNodeInstance).getData('uid')), ev.clientX - box.left, ev.clientY - box.top);
+        const id = String((node as MindMapNodeInstance).getData('uid'));
+        // On one of several selected nodes: for all of them (the library has just dropped the others).
+        const ids = beforeRightClick.current.includes(id) ? beforeRightClick.current : [id];
+        if (ids.length > 1) selectNodes(ids, false);
+        openPalette(ids, ev.clientX - box.left, ev.clientY - box.top);
       });
       map.on('expand_btn_click', (node) => {
         // Read the new state after the library has toggled it.
@@ -726,7 +911,7 @@ export function MindMapView({
       map?.destroy();
       mapRef.current = null;
     };
-  }, [anchorOf, toggleCard, selectNode, startRename, apply, currentData, redraw, openPalette, catchKeys]);
+  }, [anchorOf, toggleCard, selectNode, selectNodes, startRename, apply, currentData, redraw, openPalette, catchKeys]);
 
   // The document changed (an edit here, in a card, or undo): redraw from the new outline.
   const firstOutline = useRef(true);
@@ -755,14 +940,45 @@ export function MindMapView({
   // ----- node style palette (PRD M-10) -------------------------------------------------------
 
   /** Styles live on the node's own line, so the virtual root (file name) and empty items cannot have one. */
-  const canStyle = (id: string | null) => {
-    const n = id ? nodesById.get(id) : undefined;
+  const canStyle = (id: string) => {
+    const n = nodesById.get(id);
     return !!n && canHoldStyle(n);
   };
   const applyStyle = useCallback(
-    (id: string, style: NodeStyle, withDescendants: boolean) => {
+    (ids: string[], patch: NodeStyle, withDescendants: boolean) => {
+      const { text, outline, nodesById } = latest.current;
+      const all = withDescendants
+        ? ids.flatMap((id) => (nodesById.has(id) ? allNodes(nodesById.get(id)!).map((n) => n.id) : []))
+        : ids;
+      apply(
+        changeStyles(text, outline, all, (own) => ({ ...own, ...patch })),
+        false,
+        ids,
+      );
+    },
+    [apply],
+  );
+
+  // ----- summaries and frames (PRD M-18) ----------------------------------------------------
+
+  /** Gathers the selected nodes into a summary or a frame, and asks for its name. */
+  const gather = useCallback(
+    (ids: string[], kind: GroupKind) => {
       const { text, outline } = latest.current;
-      apply(setNodeStyle(text, outline, id, style, withDescendants));
+      const result = groupNodes(text, outline, ids, kind, GROUP_NAME[kind]);
+      if (result) apply(result, true, [groupId({ kind, ...result })]);
+    },
+    [apply],
+  );
+  /** Takes a summary or frame off its nodes, which stay. */
+  const dissolve = useCallback(
+    (id: string) => {
+      const { text, outline } = latest.current;
+      const group = parseGroupId(id);
+      const parent = group && latest.current.nodesById.get(group.parentId);
+      const members = parent?.children.filter((c) => c.style?.[group!.kind] === group!.name).map((c) => c.id);
+      activeFrame.current = null;
+      if (group) apply(renameGroup(text, outline, group, null), false, members);
     },
     [apply],
   );
@@ -814,17 +1030,27 @@ export function MindMapView({
   // ----- keyboard (XMind-style, PRD M-5) ----------------------------------------------------
 
   /**
-   * The one selected node. The library announces a click selection (node_active) on a timer,
+   * The selected nodes, or the one selected summary or frame. The library announces a click selection (node_active) on a timer,
    * so a key pressed right after the click would still see the old one: read the live list.
    */
-  const selectedNode = useCallback(() => {
+  const selectedNodes = useCallback((): string[] => {
     if (redrawing.current) {
-      if (awaiting.current !== null && awaiting.current !== latest.current.text) return null;
-      return pending.current?.id ?? selected.current;
+      if (awaiting.current !== null && awaiting.current !== latest.current.text) return [];
+      const next = pending.current;
+      return next ? [next.id, ...(next.also ?? [])] : selected.current;
     }
     const active = mapRef.current?.renderer.activeNodeList;
-    return active ? (active.length === 1 ? String(active[0].getData('uid')) : null) : selected.current;
+    if (!active) return selected.current;
+    if (!active.length && activeFrame.current) return [activeFrame.current];
+    return active.map((n) => String(n.getData('uid')));
   }, []);
+  /** The one selected node, summary or frame; null when there are several. */
+  const selectedNode = useCallback(() => {
+    const ids = selectedNodes();
+    return ids.length === 1 ? ids[0] : null;
+  }, [selectedNodes]);
+  /** The selection when the right button went down: the library then drops all but one node. */
+  const beforeRightClick = useRef<string[]>([]);
 
   const toggleFold = useCallback(
     (id: string) => {
@@ -845,13 +1071,60 @@ export function MindMapView({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.metaKey || isTextInput(e.target)) return;
+      if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt') return;
       // A panel open over the window owns the keyboard (Esc closes it there).
       if (fullscreenRef.current || !isFocusedPane()) return;
-      const id = selectedNode();
-      if (!id) return;
       const { text, outline, nodesById, keys } = latest.current;
+      const ctrl = e.ctrlKey && !e.altKey;
+      if (ctrl && !e.shiftKey && e.code === 'KeyA') {
+        e.preventDefault();
+        const drawn = mapRef.current ? drawnNodes(mapRef.current) : new Map<string, unknown>();
+        selectNodes(
+          allNodes(outline).flatMap((n) => (n.kind !== 'root' && drawn.has(n.id) ? [n.id] : [])),
+          false,
+        );
+        return;
+      }
+      const ids = selectedNodes();
+      if (!ids.length) return;
+      const kind =
+        ctrl && !e.shiftKey && e.code === 'BracketRight'
+          ? 'sum'
+          : ctrl && e.shiftKey && e.code === 'KeyB'
+            ? 'frame'
+            : null;
+      if (kind) {
+        e.preventDefault();
+        gather(ids, kind);
+        return;
+      }
+      if (e.shiftKey && !e.ctrlKey && !e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        // From where the selection was started to one further.
+        e.preventDefault();
+        const at = extent.current;
+        const ends =
+          at && ids.includes(at.from) && ids.includes(at.to) ? at : { from: ids[0], to: ids[ids.length - 1] };
+        const to = navigate(outline, ends.to, e.key === 'ArrowUp' ? 'up' : 'down');
+        extent.current = { from: ends.from, to };
+        selectNodes(siblingsBetween(ends.from, to) ?? [...ids, to], false);
+        return;
+      }
+      extent.current = null;
+      if (ids.length > 1) {
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          apply(deleteNodes(text, outline, ids));
+        } else if (e.key === 'Escape') mapRef.current?.execCommand('CLEAR_ACTIVE_NODE');
+        else if (/^Arrow/.test(e.key) && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+          e.preventDefault();
+          selectNode(ids[ids.length - 1], true);
+        }
+        return;
+      }
+      const id = ids[0];
+      const group = parseGroupId(id);
       const node = nodesById.get(id);
-      if (!node) return;
+      if (!node && !group) return;
       if (redrawing.current && (e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape')) {
         // The name box of this node is about to open: the key ends the name already typed.
         const name = inputRef.current?.held() ?? '';
@@ -863,6 +1136,24 @@ export function MindMapView({
           if (name && e.key !== 'Escape') commitName(id, name, e.key === 'Tab' ? 'child' : undefined);
           return;
         }
+      }
+      if (group || !node) {
+        const held = !!inputRef.current?.held();
+        if (e.key === 'Enter' || e.key === 'F2' || (e.key === ' ' && !held)) {
+          e.preventDefault();
+          startRename(id);
+        } else if ((e.key === 'Delete' || e.key === 'Backspace') && !held) {
+          e.preventDefault();
+          dissolve(id);
+        } else if (/^Arrow/.test(e.key) && group) {
+          e.preventDefault();
+          const first = groupsOf(nodesById.get(group.parentId) ?? outline, group.kind).find(
+            (g) => g.name === group.name,
+          );
+          selectNode(`${group.parentId}/${first?.first ?? 0}`, true);
+        } else if (e.key === 'Tab') e.preventDefault();
+        else if (e.key.length === 1 || e.keyCode === 229) catchKeys();
+        return;
       }
       if (e.ctrlKey || e.altKey) {
         let run: (() => void) | null = null;
@@ -888,9 +1179,18 @@ export function MindMapView({
       };
       if (e.key in arrows) {
         e.preventDefault();
-        const target = navigate(outline, id, arrows[e.key]);
+        // Left of the root the map grows to the left: the arrows go where they point.
+        const side = mapRef.current?.renderer.findNodeByUid(id)?.dir;
+        const flip = side === 'left' && node.kind !== 'root';
+        let direction = arrows[e.key];
+        if (flip && direction === 'left') direction = 'right';
+        else if (flip && direction === 'right') direction = 'left';
+        let target = navigate(outline, id, direction);
+        if (node.kind === 'root' && direction === 'left') {
+          target = node.children.find((c) => mapRef.current?.renderer.findNodeByUid(c.id)?.dir === 'left')?.id ?? id;
+        }
         const key = keys.get(id) ?? '';
-        if (arrows[e.key] === 'right' && target !== id && collapsed.current.has(key)) {
+        if (direction === 'right' && target !== id && collapsed.current.has(key)) {
           // Right on a collapsed node expands it first (as in XMind).
           collapsed.current.delete(key);
           notifyCollapsed(shared.current, foldListener.current);
@@ -918,7 +1218,7 @@ export function MindMapView({
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (inputRef.current?.held()) return; // corrects the letters waiting there
         e.preventDefault();
-        apply(deleteNode(text, outline, id));
+        apply(deleteNodes(text, outline, [id]));
       } else if (e.key === 'Escape') {
         mapRef.current?.execCommand('CLEAR_ACTIVE_NODE');
       } else if (e.key.length === 1 || e.keyCode === 229) {
@@ -928,25 +1228,40 @@ export function MindMapView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [apply, selectNode, startRename, redraw, selectedNode, isFocusedPane, reveal, toggleFold, catchKeys, commitName]);
+  }, [
+    apply,
+    selectNode,
+    selectNodes,
+    startRename,
+    redraw,
+    selectedNodes,
+    isFocusedPane,
+    reveal,
+    toggleFold,
+    catchKeys,
+    commitName,
+    gather,
+    dissolve,
+  ]);
 
   // Ctrl+C / X / V on nodes: the clipboard holds markdown, so it also works with other apps.
   useEffect(() => {
-    const target = (e: ClipboardEvent) => {
-      if (isTextInput(e.target) || fullscreenRef.current || !isFocusedPane()) return null;
-      if (window.getSelection()?.isCollapsed === false) return null; // text marked in a preview
-      return selectedNode();
+    const targets = (e: ClipboardEvent) => {
+      if (isTextInput(e.target) || fullscreenRef.current || !isFocusedPane()) return [];
+      if (window.getSelection()?.isCollapsed === false) return []; // text marked in a preview
+      return selectedNodes().filter((id) => latest.current.nodesById.has(id));
     };
     const onCopy = (e: ClipboardEvent) => {
-      const id = target(e);
-      if (!id || !e.clipboardData) return;
+      const ids = targets(e);
+      if (!ids.length || !e.clipboardData) return;
       const { text, outline } = latest.current;
       e.preventDefault();
-      e.clipboardData.setData('text/plain', copyNodes(text, outline, [id]));
-      if (e.type === 'cut') apply(deleteNode(text, outline, id));
+      e.clipboardData.setData('text/plain', copyNodes(text, outline, ids));
+      if (e.type === 'cut') apply(deleteNodes(text, outline, ids));
     };
     const onPaste = (e: ClipboardEvent) => {
-      const id = target(e);
+      const ids = targets(e);
+      const id = ids[ids.length - 1];
       if (!id) return;
       e.preventDefault();
       const { text, outline } = latest.current;
@@ -967,14 +1282,25 @@ export function MindMapView({
       window.removeEventListener('cut', onCopy);
       window.removeEventListener('paste', onPaste);
     };
-  }, [apply, isFocusedPane, selectedNode, reveal, insertImagesSafely]);
+  }, [apply, isFocusedPane, selectedNodes, reveal, insertImagesSafely]);
+
+  useEffect(() => {
+    const el = canvasRef.current!;
+    const onDown = (e: MouseEvent) => {
+      if (e.button === 2) beforeRightClick.current = selectedNodes();
+    };
+    el.addEventListener('mousedown', onDown, true);
+    return () => el.removeEventListener('mousedown', onDown, true);
+  }, [selectedNodes]);
 
   // Image files dropped on the map: into the node under the pointer, else the selected one.
   useEffect(() => {
     const el = canvasRef.current!;
     const onDrop = (e: Event) => {
       const { x, y, images } = (e as CustomEvent<ImageDrop>).detail;
-      insertImagesSafely(nodeAt(x, y) ?? selectedNode() ?? latest.current.outline.id, images);
+      const chosen = selectedNode();
+      const { nodesById, outline } = latest.current;
+      insertImagesSafely(nodeAt(x, y) ?? (chosen && nodesById.has(chosen) ? chosen : outline.id), images);
     };
     el.addEventListener(IMAGE_DROP, onDrop);
     return () => el.removeEventListener(IMAGE_DROP, onDrop);
@@ -1003,6 +1329,8 @@ export function MindMapView({
       // Not persisted; fine.
     }
   };
+
+  const paletteNodes = palette?.ids.flatMap((id) => nodesById.get(id) ?? []) ?? [];
 
   return (
     // Right-button drag pans the canvas, so the browser's context menu stays closed.
@@ -1045,19 +1373,31 @@ export function MindMapView({
         </select>
         <button
           className="icon-btn"
-          disabled={!canStyle(selectedId)}
+          disabled={!selection.some(canStyle)}
           onClick={(e) => {
-            if (!selectedId) return;
             if (palette) return setPalette(null);
             const box = canvasRef.current!.getBoundingClientRect();
             const r = e.currentTarget.getBoundingClientRect();
-            openPalette(selectedId, r.right - box.left - PALETTE_SIZE.width, r.bottom - box.top + 6);
+            openPalette(selection, r.right - box.left - PALETTE_SIZE.width, r.bottom - box.top + 6);
           }}
           title="선택한 노드의 색/스타일 (노드 우클릭)"
           aria-label="노드 색/스타일"
         >
           🎨
         </button>
+        {(['sum', 'frame'] as const).map((kind) => (
+          <button
+            key={kind}
+            className="icon-btn text"
+            disabled={!selection.some((id) => id !== 'root' && canStyle(id))}
+            onClick={() => gather(selection, kind)}
+            title={
+              kind === 'sum' ? '선택한 노드를 요약으로 묶기 (Ctrl+])' : '선택한 노드를 테두리로 묶기 (Ctrl+Shift+B)'
+            }
+          >
+            {GROUP_NAME[kind]}
+          </button>
+        ))}
         <button className="icon-btn" onClick={() => mapRef.current?.view.fit()} title="전체 보기">
           <Icon name="fit" />
         </button>
@@ -1065,21 +1405,50 @@ export function MindMapView({
           ?
         </span>
       </div>
-      {palette && nodesById.get(palette.id) && (
+      {palette && parseGroupId(palette.ids[0]) && (
+        <Popup label="묶음" left={palette.left} top={palette.top} onClose={() => setPalette(null)}>
+          <div className="mm-palette-row">
+            <button
+              className="mm-chip"
+              onClick={() => {
+                setPalette(null);
+                startRename(palette.ids[0]);
+              }}
+            >
+              이름 바꾸기
+            </button>
+            <button
+              className="mm-chip"
+              onClick={() => {
+                setPalette(null);
+                dissolve(palette.ids[0]);
+              }}
+            >
+              묶음 풀기
+            </button>
+          </div>
+        </Popup>
+      )}
+      {palette && paletteNodes.length > 0 && (
         <StylePalette
-          key={palette.id}
-          style={nodesById.get(palette.id)!.style ?? {}}
-          hasChildren={nodesById.get(palette.id)!.children.length > 0}
+          key={palette.ids.join()}
+          style={paletteNodes[0].style ?? {}}
+          hasChildren={paletteNodes.some((n) => n.children.length > 0)}
+          canGather={paletteNodes.some((n) => n.kind !== 'root')}
+          image={paletteNodes.length > 1 ? null : paletteNodes[0].images.length ? 'has' : 'none'}
           left={palette.left}
           top={palette.top}
-          hasImage={nodesById.get(palette.id)!.images.length > 0}
-          onApply={(style, withDescendants) => applyStyle(palette.id, style, withDescendants)}
+          onApply={(patch, withDescendants) => applyStyle(palette.ids, patch, withDescendants)}
+          onGather={(kind) => {
+            setPalette(null);
+            gather(palette.ids, kind);
+          }}
           onImages={(files) => {
-            insertImagesSafely(palette.id, files);
+            insertImagesSafely(palette.ids[0], files);
             setPalette(null);
           }}
           onRemoveImage={() => {
-            apply(setNodeImage(text, outline, palette.id, null));
+            apply(setNodeImage(text, outline, palette.ids[0], null));
             setPalette(null);
           }}
           onClose={() => setPalette(null)}
@@ -1553,7 +1922,7 @@ function createNodeContent(node: MindMapNodeInstance, actions: NodeActions): HTM
 // ----- style palette ---------------------------------------------------------------------------
 
 /** Must match .mm-palette in styles.css (height: the tallest it gets). */
-const PALETTE_SIZE = { width: 236, height: 250 };
+const PALETTE_SIZE = { width: 236, height: 280 };
 
 /**
  * Color / bold / shape for one node (or its subtree). Every click applies at once
@@ -1562,53 +1931,34 @@ const PALETTE_SIZE = { width: 236, height: 250 };
 function StylePalette({
   style,
   hasChildren,
-  hasImage,
+  canGather,
+  image,
   left,
   top,
   onApply,
+  onGather,
   onImages,
   onRemoveImage,
   onClose,
 }: {
   style: NodeStyle;
   hasChildren: boolean;
-  hasImage: boolean;
+  canGather: boolean;
+  /** Whether the node has an image; null: several nodes, no image buttons. */
+  image: 'has' | 'none' | null;
   left: number;
   top: number;
-  onApply: (style: NodeStyle, withDescendants: boolean) => void;
+  /** Only the listed fields change; an undefined one is cleared. */
+  onApply: (patch: NodeStyle, withDescendants: boolean) => void;
+  onGather: (kind: GroupKind) => void;
   onImages: (images: DroppedImage[]) => void;
   onRemoveImage: () => void;
   onClose: () => void;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
   const [withDescendants, setWithDescendants] = useState(false);
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('mousedown', onDown, true);
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('mousedown', onDown, true);
-      window.removeEventListener('keydown', onKey, true);
-    };
-  }, [onClose]);
-  const set = (patch: Partial<NodeStyle>) => onApply({ ...style, ...patch }, withDescendants);
+  const set = (patch: NodeStyle) => onApply(patch, withDescendants);
   return (
-    <div
-      ref={ref}
-      className="mm-palette"
-      style={{ left, top }}
-      role="dialog"
-      aria-label="노드 색/스타일"
-      onContextMenu={(e) => e.preventDefault()}
-    >
+    <Popup label="노드 색/스타일" left={left} top={top} onClose={onClose}>
       <div className="mm-palette-label">색</div>
       <div className="mm-palette-colors">
         <button
@@ -1644,40 +1994,98 @@ function StylePalette({
       <div className="mm-palette-row">
         <button
           className={`mm-chip${style.bold ? ' on' : ''}`}
-          onClick={() => set({ bold: !style.bold })}
+          onClick={() => set({ bold: style.bold ? undefined : true })}
           aria-pressed={!!style.bold}
         >
           <b>굵게</b>
         </button>
-        <button className="mm-chip" onClick={() => onApply({}, withDescendants)}>
+        <button className="mm-chip" onClick={() => set({ bg: undefined, bold: undefined, shape: undefined })}>
           초기화
         </button>
       </div>
-      <div className="mm-palette-row">
-        <label className="mm-chip mm-file">
-          {hasImage ? '사진 바꾸기' : '사진 넣기'}
-          <input
-            type="file"
-            accept="image/*"
-            multiple={!hasImage}
-            onChange={(e) => {
-              const files = [...(e.target.files ?? [])];
-              if (files.length) onImages(files.map(fromFile));
-            }}
-          />
-        </label>
-        {hasImage && (
-          <button className="mm-chip" onClick={onRemoveImage}>
-            사진 빼기
+      {canGather && (
+        <div className="mm-palette-row">
+          <button className="mm-chip" onClick={() => onGather('sum')} title="Ctrl+]">
+            요약으로 묶기
           </button>
-        )}
-      </div>
+          <button className="mm-chip" onClick={() => onGather('frame')} title="Ctrl+Shift+B">
+            테두리로 묶기
+          </button>
+        </div>
+      )}
+      {image && (
+        <div className="mm-palette-row">
+          <label className="mm-chip mm-file">
+            {image === 'has' ? '사진 바꾸기' : '사진 넣기'}
+            <input
+              type="file"
+              accept="image/*"
+              multiple={image === 'none'}
+              onChange={(e) => {
+                const files = [...(e.target.files ?? [])];
+                if (files.length) onImages(files.map(fromFile));
+              }}
+            />
+          </label>
+          {image === 'has' && (
+            <button className="mm-chip" onClick={onRemoveImage}>
+              사진 빼기
+            </button>
+          )}
+        </div>
+      )}
       {hasChildren && (
         <label className="mm-palette-check">
           <input type="checkbox" checked={withDescendants} onChange={(e) => setWithDescendants(e.target.checked)} />
           하위 노드에도 적용
         </label>
       )}
+    </Popup>
+  );
+}
+
+/** A small window over the map; a click outside or Esc closes it. */
+function Popup({
+  label,
+  left,
+  top,
+  onClose,
+  children,
+}: {
+  label: string;
+  left: number;
+  top: number;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [onClose]);
+  return (
+    <div
+      ref={ref}
+      className="mm-palette"
+      style={{ left, top }}
+      role="dialog"
+      aria-label={label}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {children}
     </div>
   );
 }

@@ -443,6 +443,13 @@ button {
   cursor: pointer;
 }
 
+.icon-btn.text {
+  width: auto;
+  padding: 0 7px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .icon-btn:hover:not(:disabled) {
   background: var(--bg-soft);
   color: var(--fg);
@@ -962,6 +969,37 @@ kbd {
 
 .mindmap[data-mm-theme='minimal'] .mm-node.root {
   color: var(--fg);
+}
+
+/* Frames around neighbouring nodes (PRD M-18): only the border and the label take clicks. */
+.mm-frame rect {
+  fill: color-mix(in srgb, var(--accent) 7%, transparent);
+  stroke: color-mix(in srgb, var(--accent) 55%, transparent);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.mm-frame.active rect {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-dasharray: none;
+}
+
+.mm-frame-label {
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg));
+  color: var(--fg);
+  font: 600 11px/18px var(--font-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
 }
 
 .mm-palette {

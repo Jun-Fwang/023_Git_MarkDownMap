@@ -71,6 +71,18 @@ export function mindMapThemeConfig(name: MindMapThemeName, dark: boolean) {
     paddingX: 12,
     paddingY: 6,
     nodeUseLineStyle: false,
+    // Summaries (PRD M-18): a bracket next to the nodes, then the summary node.
+    generalizationLineColor: accent,
+    generalizationLineWidth: 2,
+    generalizationLineMargin: 14,
+    generalizationNodeMargin: 18,
+    generalization: {
+      fillColor: dark ? '#22324d' : '#e8f0fe',
+      borderColor: accent,
+      borderWidth: 1,
+      borderRadius: 8,
+      shape: 'rectangle',
+    },
     root: { fillColor: accent, borderColor: accent, borderWidth: 0, borderRadius: 8, shape: 'rectangle' },
     second: {
       fillColor: dark ? '#26282c' : '#ffffff',
