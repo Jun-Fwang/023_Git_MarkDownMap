@@ -157,8 +157,9 @@ function toMindMapData(node: OutlineNode, ctx: DataContext, branch = -1, level =
   const panel = ctx.panels.has(key) && hasPreview(node);
   const panelSize = panel ? ctx.panelSizes.get(key) : undefined;
   const open = !panel && !ctx.collapsed.has(key);
-  const summaries = open ? groupsOf(node, 'sum') : [];
-  const frames = open ? groupsOf(node, 'frame') : [];
+  // Also for a folded node: its expand button opens it without new data.
+  const summaries = panel ? [] : groupsOf(node, 'sum');
+  const frames = panel ? [] : groupsOf(node, 'frame');
   // First-level nodes: the first half right of the root, the rest left, as in XMind.
   const half = level === 0 ? sideSplit(node) : 0;
   const images = panel ? [] : node.images.map((i) => shownImage(i, node.style?.iw, ctx.imageBase, ctx.onImage));
@@ -196,13 +197,17 @@ function toMindMapData(node: OutlineNode, ctx: DataContext, branch = -1, level =
   };
 }
 
-/** How many first-level nodes go right of the root: half of them, without splitting a group. */
+/** How many first-level nodes go right of the root: about half, without splitting a group. */
 function sideSplit(root: OutlineNode): number {
-  let split = Math.ceil(root.children.length / 2);
-  for (const g of [...groupsOf(root, 'sum'), ...groupsOf(root, 'frame')]) {
-    if (g.first < split && split <= g.last) split = split - g.first < g.last + 1 - split ? g.first : g.last + 1;
+  const count = root.children.length;
+  const groups = [...groupsOf(root, 'sum'), ...groupsOf(root, 'frame')];
+  const half = Math.ceil(count / 2);
+  for (let off = 0; off < count; off++) {
+    for (const at of [half + off, half - off]) {
+      if (at > 0 && at <= count && !groups.some((g) => g.first < at && at <= g.last)) return at;
+    }
   }
-  return split || root.children.length;
+  return count;
 }
 
 /** A node's label as the user edits it: its markdown on one line. */
@@ -217,6 +222,15 @@ const indexById = (node: OutlineNode, map = new Map<string, OutlineNode>()) => {
   node.children.forEach((c) => indexById(c, map));
   return map;
 };
+
+/** Whether a dialog such as the shortcut list is open over the app. */
+const dialogOpen = () => !!document.querySelector('[aria-modal="true"]');
+
+/** Whether an event is for a button, link or menu outside the map itself. */
+const onControl = (target: EventTarget | null, map: HTMLElement | null) =>
+  target instanceof Element &&
+  !map?.contains(target) &&
+  !!target.closest('button, a[href], [role^="menuitem"], summary');
 
 /** Siblings from one node to another, starting at the first; null when they have different parents. */
 function siblingsBetween(from: string, to: string): string[] | null {
@@ -348,7 +362,12 @@ export function MindMapView({
   const [theme, setTheme] = useState<MindMapThemeName>(readMindMapTheme);
   /** Selected nodes (for the toolbar); the keyboard uses the library's live selection. */
   const [selection, setSelection] = useState<string[]>([]);
-  const [palette, setPalette] = useState<{ ids: string[]; left: number; top: number } | null>(null);
+  const [palette, setPalette] = useState<{
+    ids: string[];
+    keys: (string | undefined)[];
+    left: number;
+    top: number;
+  } | null>(null);
   const [cards, setCards] = useState<Card[]>([]);
   const [rename, setRename] = useState<Rename | null>(null);
   /**
@@ -650,6 +669,7 @@ export function MindMapView({
     if (!able.length || !box) return;
     setPalette({
       ids: able,
+      keys: able.map((id) => latest.current.keys.get(id)),
       left: Math.max(8, Math.min(left, box.width - PALETTE_SIZE.width - 8)),
       top: Math.max(8, Math.min(top, box.height - PALETTE_SIZE.height - 8)),
     });
@@ -996,6 +1016,7 @@ export function MindMapView({
   /** Saves images next to the document and puts them on a node. */
   const insertImages = useCallback(
     async (id: string, images: DroppedImage[]) => {
+      const map = mapRef.current;
       const key = latest.current.keys.get(id);
       const srcs: string[] = [];
       for (const image of images) {
@@ -1010,6 +1031,10 @@ export function MindMapView({
         srcs.push(src);
       }
       if (!srcs.length) return onNotice('넣을 수 없는 사진 형식입니다');
+      if (mapRef.current !== map) {
+        // The view was closed meanwhile and does not know the document's text any more.
+        return onNotice('사진은 images 폴더에 저장했지만, 마인드맵이 닫혀 노드에 넣지 못했습니다');
+      }
       // The document may have changed while the files were written: find the node again.
       const { text, outline, keys } = latest.current;
       const at = [...keys].find(([, k]) => k === key)?.[0];
@@ -1081,7 +1106,9 @@ export function MindMapView({
       if (e.isComposing || e.metaKey || isTextInput(e.target)) return;
       if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt') return;
       // A panel open over the window owns the keyboard (Esc closes it there).
-      if (fullscreenRef.current || !isFocusedPane()) return;
+      if (fullscreenRef.current || !isFocusedPane() || dialogOpen()) return;
+      // A focused button or menu keeps the keys that work it.
+      if (/^(Enter|Tab| |Arrow.*)$/.test(e.key) && onControl(e.target, mapElRef.current)) return;
       const { text, outline, nodesById, keys } = latest.current;
       const ctrl = e.ctrlKey && !e.altKey;
       if (ctrl && !e.shiftKey && e.code === 'KeyA') {
@@ -1140,7 +1167,8 @@ export function MindMapView({
       if (!node && !group) return;
       if (e.ctrlKey && e.altKey && !e.shiftKey && e.code === 'KeyC') {
         e.preventDefault();
-        const { bg, bold, shape } = node?.style ?? {};
+        if (!node) return;
+        const { bg, bold, shape } = node.style ?? {};
         copiedLook = { bg, bold, shape };
         onNotice('노드 모양을 복사했습니다. 다른 노드에서 Ctrl+Alt+V');
         return;
@@ -1269,7 +1297,7 @@ export function MindMapView({
   // Ctrl+C / X / V on nodes: the clipboard holds markdown, so it also works with other apps.
   useEffect(() => {
     const targets = (e: ClipboardEvent) => {
-      if (isTextInput(e.target) || fullscreenRef.current || !isFocusedPane()) return [];
+      if (isTextInput(e.target) || fullscreenRef.current || !isFocusedPane() || dialogOpen()) return [];
       if (window.getSelection()?.isCollapsed === false) return []; // text marked in a preview
       return selectedNodes().filter((id) => latest.current.nodesById.has(id));
     };
@@ -1344,7 +1372,9 @@ export function MindMapView({
 
   const changeLayout = (value: Layout) => {
     setLayout(value);
-    mapRef.current?.setLayout(value);
+    // Drawn from new data: reused nodes would keep the side of the root they were on.
+    mapRef.current?.setLayout(value, true);
+    redraw();
     try {
       localStorage.setItem(LAYOUT_KEY, value);
     } catch {
@@ -1363,6 +1393,8 @@ export function MindMapView({
       })
       .catch((err) => onNotice(`PNG로 저장하지 못했습니다: ${String(err)}`));
   };
+  // The nodes moved or are gone (a key, undo): the palette would change others.
+  if (palette?.ids.some((id, i) => !parseGroupId(id) && keys.get(id) !== palette.keys[i])) setPalette(null);
   const paletteNodes = palette?.ids.flatMap((id) => nodesById.get(id) ?? []) ?? [];
 
   return (

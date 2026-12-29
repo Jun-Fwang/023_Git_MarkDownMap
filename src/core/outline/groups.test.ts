@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addParent,
   changeStyles,
   copyNodes,
   deleteNode,
@@ -8,6 +9,8 @@ import {
   moveNodes,
   pasteNodes,
   renameGroup,
+  renameNode,
+  setNodeImage,
 } from '../treeOps/treeOps';
 import { groupId, groupsOf, parseGroupId } from './groups';
 import { styleComment } from './nodeStyle';
@@ -87,5 +90,48 @@ describe('summaries and frames (PRD M-18)', () => {
       parentId: 'root/1',
       name,
     });
+  });
+
+  it('a new parent takes the place of a grouped node in its group', () => {
+    const md = group(LIST, ['가', '나', '다']);
+    const next = addParent(md, outline(md), id(md, '다'), '새')!.text;
+    expect(spans(next)).toEqual(['요약: 가,나,새']);
+  });
+
+  it('a node keeps its look and group while it has no name', () => {
+    const md = group(LIST, ['가', '나']);
+    const bare = renameNode(md, outline(md), id(md, '가'), '')!.text;
+    expect(outline(bare).children[0]).toMatchObject({ title: '', style: { sum: '요약' }, bodyRanges: [] });
+    expect(renameNode(bare, outline(bare), 'root/0', '가')!.text).toBe(md);
+  });
+});
+
+describe('items that start with something other than a name', () => {
+  const CODE = '- ```js\n  let x\n  ```\n- 나\n';
+  it('a name or an image goes above the content', () => {
+    expect(renameNode(CODE, outline(CODE), 'root/0', '이름')!.text).toBe('- 이름\n\n  ```js\n  let x\n  ```\n- 나\n');
+    expect(renameNode(CODE, outline(CODE), 'root/0', '')).toBeNull();
+    expect(setNodeImage(CODE, outline(CODE), 'root/0', 'images/a.png')!.text).toBe(
+      '- ![](images/a.png)\n\n  ```js\n  let x\n  ```\n- 나\n',
+    );
+  });
+});
+
+describe('copying nodes from different levels', () => {
+  it('no copied node ends up under another', () => {
+    const md = '# R\n\n## A\n\n- a1\n\n## B\n\n### B1\n\n## C\n';
+    const paste = (titles: string[]) => {
+      const clip = copyNodes(
+        md,
+        outline(md),
+        titles.map((t) => id(md, t)),
+      );
+      const text = pasteNodes(md, outline(md), id(md, 'C'), clip)!.text;
+      return allNodes(outline(text))
+        .filter((n) => n.title === 'C')[0]
+        .children.map((n) => n.title);
+    };
+    expect(paste(['A', 'B1'])).toEqual(['A', 'B1']);
+    expect(paste(['a1', 'B'])).toEqual(['a1', 'B']);
   });
 });

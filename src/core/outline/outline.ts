@@ -130,7 +130,14 @@ function listNodes(markdown: string, list: List, parentDepth: number): OutlineNo
 function listItemNode(markdown: string, item: ListItem, depth: number): OutlineNode {
   const [first, ...rest] = item.children;
   const hasTitle = first?.type === 'paragraph';
-  const label = hasTitle ? labelParts(markdown, first.children) : NO_LABEL;
+  // An item without a name whose line is just the style comment: markdown reads that as a block.
+  const style = first?.type === 'html' ? parseStyleComment(first.value.trimEnd()) : null;
+  const [at] = style ? rangeOf(first) : [0];
+  const label = hasTitle
+    ? labelParts(markdown, first.children)
+    : style && first.type === 'html'
+      ? { ...NO_LABEL, style, styleRange: [at, at + first.value.trimEnd().length] as Range }
+      : NO_LABEL;
   const node: OutlineNode = {
     id: '',
     kind: 'listItem',
@@ -143,7 +150,7 @@ function listItemNode(markdown: string, item: ListItem, depth: number): OutlineN
     bodyRanges: [],
     children: [],
   };
-  for (const child of hasTitle ? rest : item.children) {
+  for (const child of hasTitle || style ? rest : item.children) {
     if (child.type === 'list') node.children.push(...listNodes(markdown, child, depth));
     else node.bodyRanges.push(rangeOf(child));
   }
@@ -197,7 +204,11 @@ function labelParts(markdown: string, kids: PhrasingContent[]) {
 
 /** One-line label text without markdown syntax, the images at its end or a style comment. */
 function inlineTitle(kids: PhrasingContent[]): string {
-  return oneLine(splitLabel(kids).content.map((k) => toString(k)).join(''));
+  return oneLine(
+    splitLabel(kids)
+      .content.map((k) => toString(k))
+      .join(''),
+  );
 }
 
 function headingTitle(heading: Heading): string {

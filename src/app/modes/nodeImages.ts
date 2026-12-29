@@ -23,7 +23,11 @@ interface Loaded {
   url: string | null;
   width: number;
   height: number;
+  /** A failure is looked at again after this time (the file may turn up, or the network). */
+  retryAt?: number;
 }
+
+const RETRY_MS = 5000;
 
 /** Largest size an image gets without a width of its own. */
 const FIT = 240;
@@ -60,10 +64,11 @@ function load(key: string, src: string, base: ImageBase, onReady: () => void) {
   void url
     .then((u) => (u ? measure(u) : { url: null, width: 0, height: 0 }))
     .then((image) => {
-      loaded.set(key, image);
+      const failedBefore = loaded.has(key);
+      loaded.set(key, image.url ? image : { ...image, retryAt: Date.now() + RETRY_MS });
       const ready = waiting.get(key);
       waiting.delete(key);
-      ready?.forEach((fn) => fn());
+      if (image.url || !failedBefore) ready?.forEach((fn) => fn());
     });
 }
 
@@ -77,7 +82,7 @@ export function shownImage(
   const key = keyOf(image.src, base);
   const hit = loaded.get(key);
   const shown = { src: image.src, alt: image.alt };
-  if (!hit) load(key, image.src, base, onReady);
+  if (!hit || (hit.retryAt && Date.now() > hit.retryAt)) load(key, image.src, base, onReady);
   if (!hit?.url) return { ...shown, url: null, missing: !!hit, ...PLACEHOLDER };
   const scale = width ? width / hit.width : Math.min(1, FIT / hit.width, FIT / hit.height);
   const w = Math.max(IMAGE_WIDTH.min, Math.round(hit.width * scale));

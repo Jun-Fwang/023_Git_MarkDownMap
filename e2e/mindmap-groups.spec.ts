@@ -147,3 +147,20 @@ test('arrow keys go where they point on the left side too', async ({ page }) => 
   await page.keyboard.press('ArrowRight');
   await expect(active(page)).toHaveText(/첫날/);
 });
+
+test('a summary or frame around nodes that have their own summary leaves room for it', async ({ page }) => {
+  await setMode(page, 'editor');
+  await page.locator(EDITOR).click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.insertText(
+    '# 뿌리\n\n' +
+      '- 가 <!-- mm:{"sum":"바깥","frame":"틀"} -->\n  - 하나 <!-- mm:{"sum":"안쪽 요약"} -->\n  - 둘 <!-- mm:{"sum":"안쪽 요약"} -->\n' +
+      '- 나 <!-- mm:{"sum":"바깥","frame":"틀"} -->\n- 다\n- 라\n',
+  );
+  await setMode(page, 'mindmap');
+  await waitForNode(page, '바깥');
+  const [inner, outer] = [await box(page, '안쪽 요약'), await box(page, '바깥')];
+  const frame = (await page.locator('.mm-frame rect').boundingBox())!;
+  expect(inner.x + inner.width).toBeLessThan(frame.x + frame.width);
+  expect(frame.x + frame.width).toBeLessThan(outer.x);
+});

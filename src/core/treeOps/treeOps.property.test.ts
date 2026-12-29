@@ -360,4 +360,67 @@ describe('treeOps properties', () => {
       RUNS,
     );
   });
+
+  it('items that start with a quote, code, a table or html keep it through every move', () => {
+    const block = fc.constantFrom(
+      (k: string) => [`> ${k}`],
+      (k: string) => ['```js', `${k}`, '```'],
+      (k: string) => [`    ${k}`],
+      (k: string) => [`| ${k} |`, '| - |'],
+      (k: string) => [`<div>${k}</div>`],
+      (k: string) => [k],
+      (k: string) => [`${k} <!-- mm:{"sum":"S"} -->`],
+    );
+    const itemArb = fc.record({ block, indent: fc.nat(2), marker: fc.constantFrom('-', '1.') });
+    const key = (md: string, n: OutlineNode): string =>
+      n.title || (/k\d+/.exec(n.bodyRanges.length ? md.slice(...n.bodyRanges[0]) : '')?.[0] ?? '');
+    const keyed = (md: string, n: OutlineNode): Plain => ({
+      title: key(md, n),
+      children: n.children.map((c) => keyed(md, c)),
+    });
+    fc.assert(
+      fc.property(
+        fc.array(itemArb, { minLength: 2, maxLength: 7 }),
+        fc.boolean(),
+        pickArb,
+        fc.nat(),
+        (items, head, pick, more) => {
+          let depth = -1;
+          let md = head ? '## H\n\n' : '';
+          items.forEach((it, i) => {
+            depth = Math.min(it.indent, depth + 1);
+            const pad = '   '.repeat(depth);
+            const inner = pad + ' '.repeat(it.marker.length + 1);
+            md += pad + it.marker + ' ' + it.block(`k${i}`).join('\n' + inner) + '\n';
+          });
+          if (head) md += '\n## Z\n';
+          const tree = outline(md);
+          const nodes = allNodes(tree);
+          const at = (n: number) => nodes[n % nodes.length];
+          const ids = [at(pick.a).id, at(more).id];
+          const target = at(pick.b);
+          const top = nodes.filter(
+            (n) => ids.includes(n.id) && !nodes.some((o) => o !== n && ids.includes(o.id) && allNodes(o).includes(n)),
+          );
+          const moving = top.filter((n) => n !== target);
+          const result = moveNodes(md, tree, ids, { kind: pick.kind, targetId: target.id });
+          if (!result) return;
+          // The same move on the plain tree, by key.
+          const named = (n: OutlineNode) => ({ ...n, title: key(md, n) });
+          let expected = tree.children.map((c) => keyed(md, c));
+          let last = target;
+          for (const n of moving) {
+            expected = plainMove(expected, key(md, n), pick.kind, named(pick.kind === 'after' ? last : target));
+            last = n;
+          }
+          const after = outline(result.text);
+          expect(
+            after.children.map((c) => keyed(result.text, c)),
+            JSON.stringify([md, result.text]),
+          ).toEqual(expected);
+        },
+      ),
+      RUNS,
+    );
+  });
 });

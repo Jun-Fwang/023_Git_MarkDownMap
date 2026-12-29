@@ -55,8 +55,18 @@ export function renameNode(text: string, root: OutlineNode, id: string, title: s
     node.kind === 'listItem' ? (LIST_LINE.exec(line)?.slice(1, 3).join('') ?? '') : (/^#{1,6}/.exec(line)?.[0] ?? '');
   // Keep the image or style comment that is the whole label ("## ![](a.png) <!-- mm:... -->").
   const tail = labelTail(node);
+  if (node.kind === 'listItem' && !tail && 'range' in (partsInOrder(node)[0] ?? {})) {
+    // An item that starts with a quote, code, a table…: the name goes above that.
+    if (!label) return null;
+    const { contentCol } = listInfo(text, node);
+    if (!line.slice(contentCol).trim()) {
+      return finish(text, splice(text, ls + syntax.length, ls + line.length, ` ${label}\n`), node.sectionRange[0]);
+    }
+    const pad = line.slice(0, contentCol).replace(/\S/g, ' ');
+    return finish(text, splice(text, ls + contentCol, ls + contentCol, `${label}\n\n${pad}`), node.sectionRange[0]);
+  }
   const end = tail ? tail[0] : ls + line.length;
-  const insert = ' ' + label + (tail ? ' ' : '');
+  const insert = ' ' + label + (tail && label ? ' ' : '');
   return finish(text, splice(text, ls + syntax.length, end, insert), node.sectionRange[0]);
 }
 
@@ -195,6 +205,14 @@ export function addSibling(
 export function addParent(text: string, root: OutlineNode, id: string, title: string): TreeOpResult | null {
   const node = findById(root, id);
   if (!node || node.kind === 'root') return null;
+  if (node.style?.sum || node.style?.frame) {
+    // The new node takes the old one's place in its summary and frame.
+    const { sum, frame } = node.style;
+    const bare = changeStyles(text, root, [id], (s) => ({ ...s, sum: undefined, frame: undefined }));
+    return chain(text, root, bare, (t, o) =>
+      chain(t, o, addParent(t, o, id, title), (t2, o2) => changeStyles(t2, o2, [id], (s) => ({ ...s, sum, frame }))),
+    );
+  }
   const label = sanitizeTitle(title);
   const [s, e] = blockRange(text, node);
   if (node.kind === 'listItem') {
@@ -244,9 +262,14 @@ export function copyNodes(text: string, root: OutlineNode, ids: string[]): strin
     );
     if (bare) return copyNodes(bare.text, buildOutline(bare.text, root.title), ids);
   }
+  // In one common form, so that no node ends up under another when pasted.
+  const mixed = new Set(listed.map((n) => n.kind === 'listItem')).size > 1;
+  const level = Math.min(...listed.map((n) => n.depth));
   return listed
     .map((n) => {
       if (n.kind === 'listItem') return reindentListItem(text, n, 0, listInfo(text, n).marker);
+      if (mixed) return asListItem(text, n, 0, '-');
+      if (n.depth !== level) return asHeading(text, n, level);
       return text.slice(n.sectionRange[0], n.sectionRange[1]).trim();
     })
     .reduce((out, block, i, all) => {
@@ -416,7 +439,14 @@ function markNodes(text: string, root: OutlineNode, ids: string[]) {
   // only one of them is left at the top.
   const holdRoot = root.depth === 0 ? '<!--\uE104-->\n' : '';
   const strip = (t: string) => {
-    const bare = t.replace(/ ?\uE102\d+\uE103|\uE100\d+\uE101/g, '');
+    const bare = t
+      // An item without a name that starts with a quote, code…: back onto the item's own line,
+      // or it would not belong to the item any more.
+      .replace(
+        /^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)\uE102\d+\uE103\n(?:[ \t]*\n)+([ \t]+)(?=\S)/gm,
+        (all, item, pad) => (pad.length >= item.length ? item + pad.slice(item.length) : all),
+      )
+      .replace(/ ?\uE102\d+\uE103|\uE100\d+\uE101/g, '');
     if (!holdRoot || !bare.startsWith(holdRoot)) return bare;
     const rest = bare.slice(holdRoot.length);
     return text.startsWith('\n') ? rest : rest.replace(/^\n+/, '');
@@ -504,10 +534,10 @@ function moveOne(text: string, root: OutlineNode, id: string, target: DropTarget
   let next: { text: string; pos: number };
   if (placement.at <= s) {
     const rest = joinAfterRemoval(text.slice(placement.at, s), text.slice(e), isHeadingBlock);
-    next = insertBlock(text.slice(0, placement.at), block, rest, placement.as.kind, blank);
+    next = insertBlock(text.slice(0, placement.at), block, rest, placement.as.kind, blank, placement.gap);
   } else if (placement.at >= e) {
     const head = joinAfterRemoval(text.slice(0, s), text.slice(e, placement.at), isHeadingBlock);
-    next = insertBlock(head, block, text.slice(placement.at), placement.as.kind, blank);
+    next = insertBlock(head, block, text.slice(placement.at), placement.as.kind, blank, placement.gap);
   } else {
     return null; // inside its own block: rejected above, kept as a guard
   }
@@ -529,6 +559,8 @@ interface Placement {
   /** Insertion offset in the original text (a line start or the end of the text). */
   at: number;
   as: As;
+  /** A blank line is needed before the new block. */
+  gap?: boolean;
 }
 
 function placeAsChild(text: string, parent: OutlineNode, joinList: boolean): Placement {
@@ -542,9 +574,11 @@ function placeAsChild(text: string, parent: OutlineNode, joinList: boolean): Pla
       };
     }
     const info = listInfo(text, parent);
+    const body = parent.bodyRanges[parent.bodyRanges.length - 1];
     return {
       at: lineEndIncl(text, parent.sectionRange[1]),
       as: { kind: 'list', indent: info.contentCol, marker: bulletLike(info.marker) },
+      gap: !!body && text[body[0]] === '<', // html goes on until a blank line
     };
   }
   // Root or heading.
@@ -623,7 +657,15 @@ function asListItem(text: string, node: OutlineNode, indent: number, marker: str
   const task = node.task === true ? '[x] ' : node.task === false ? '[ ] ' : '';
   const out: string[] = [' '.repeat(indent) + marker + ' ' + task + labelWithStyle(text, node)];
   let prevWasBody = false;
-  for (const part of partsInOrder(node)) {
+  const parts = partsInOrder(node);
+  const first = parts[0];
+  if (first && 'range' in first && !task && !labelWithStyle(text, node)) {
+    // Without a name the body must start on the item's line to belong to it.
+    out.push(indentLines(dedentBlock(text, first.range), content).trimStart());
+    prevWasBody = true;
+    parts.shift();
+  }
+  for (const part of parts) {
     if ('range' in part) {
       out.push('\n\n' + indentLines(dedentBlock(text, part.range), content));
       prevWasBody = true;
@@ -723,6 +765,7 @@ function insertNew(text: string, placement: Placement, label: string, bumpOrdere
     text.slice(placement.at),
     as.kind,
     usesBlankLinesAroundHeadings(text),
+    placement.gap,
   );
   return finish(text, next.text, next.pos + leadingSpaces(block));
 }
@@ -736,6 +779,7 @@ function insertCopy(text: string, placement: Placement, source: string, node: Ou
     text.slice(placement.at),
     placement.as.kind,
     usesBlankLinesAroundHeadings(text),
+    placement.gap,
   );
   return finish(text, next.text, next.pos + leadingSpaces(block));
 }
@@ -766,6 +810,7 @@ function insertBlock(
   right: string,
   kind: 'heading' | 'list',
   blankAroundHeadings: boolean,
+  gap = false,
 ): { text: string; pos: number } {
   if (kind === 'heading') {
     // Follow the document's style: blank lines around headings only if it already uses them
@@ -785,7 +830,7 @@ function insertBlock(
   // After a paragraph, a list needs a blank line to start.
   if (prevLine.trim() && !LIST_LINE.test(prevLine) && !/^\s/.test(prevLine) && !/^#{1,6}(\s|$)/.test(prevLine)) {
     pre += '\n';
-  }
+  } else if (gap && prevLine.trim()) pre += '\n';
   let post = right;
   const nextLine = lineAt(post, 0);
   // Before a paragraph, end the list with a blank line (otherwise it would continue the item).

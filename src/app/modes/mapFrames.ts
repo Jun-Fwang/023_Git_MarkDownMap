@@ -1,7 +1,6 @@
 import type MindMap from 'simple-mind-map';
-import type { MindMapNodeInstance } from 'simple-mind-map';
 import { groupId, type Group } from '../../core/outline/groups';
-import { FRAME_PAD } from './mapLayout';
+import { frameBoxes, type Box, type LayoutNode } from './mapLayout';
 
 /** Frames around neighbouring nodes (PRD M-18), drawn behind the map's own nodes and lines. */
 
@@ -12,17 +11,6 @@ export interface FrameActions {
   onSelect: (id: string) => void;
   onRename: (id: string) => void;
   onMenu: (id: string, e: MouseEvent) => void;
-}
-
-interface TreeNode extends MindMapNodeInstance {
-  children: TreeNode[];
-}
-
-interface Bounds {
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
 }
 
 function el<K extends keyof SVGElementTagNameMap>(name: K, attrs: Record<string, string | number>) {
@@ -36,30 +24,26 @@ export function drawFrames(map: MindMap, activeId: string | null, actions: Frame
   const canvas = map.draw.node;
   canvas.querySelector(':scope > .mm-frames')?.remove();
   const layer = el('g', { class: 'mm-frames' });
-  const layout = map.renderer.layout as {
-    getChildrenBoundaries(node: TreeNode, dir: 'h', first: number, last: number): Bounds;
-  };
-  const walk = (node: TreeNode) => {
+  const walk = (node: LayoutNode) => {
     if (node.getData('expand') === false) return;
-    for (const frame of (node.getData('frames') as Group[] | undefined) ?? []) {
-      layer.append(
-        createFrame(frame, layout.getChildrenBoundaries(node, 'h', frame.first, frame.last), activeId, actions),
-      );
-    }
+    // Wide frames first: the ones inside them are drawn over them.
+    const boxes = frameBoxes(map.renderer.layout, node).sort((a, b) => size(b.box) - size(a.box));
+    for (const { frame, box } of boxes) layer.append(createFrame(frame, box, activeId, actions));
     node.children.forEach(walk);
   };
-  if (map.renderer.root) walk(map.renderer.root as TreeNode);
+  if (map.renderer.root) walk(map.renderer.root as LayoutNode);
   if (layer.childNodes.length) canvas.prepend(layer);
 }
 
-function createFrame(frame: Group, box: Bounds, activeId: string | null, actions: FrameActions) {
+const size = (b: Box) => (b.right - b.left) * (b.bottom - b.top);
+
+function createFrame(frame: Group, box: Box, activeId: string | null, actions: FrameActions) {
   const id = groupId(frame);
   const g = el('g', { class: 'mm-frame' + (id === activeId ? ' active' : '') });
   g.dataset.group = id;
-  const x = box.left - FRAME_PAD.x;
-  const y = box.top - FRAME_PAD.top;
-  const width = box.right - box.left + 2 * FRAME_PAD.x;
-  const height = box.bottom - box.top + FRAME_PAD.top + FRAME_PAD.bottom;
+  const { left: x, top: y } = box;
+  const width = box.right - x;
+  const height = box.bottom - y;
   const holder = el('foreignObject', { x: x + 6, y: y + 3, width: Math.max(20, width - 12), height: LABEL_HEIGHT });
   const label = document.createElement('div');
   label.className = 'mm-frame-label';

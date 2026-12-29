@@ -64,7 +64,7 @@ declare module 'simple-mind-map' {
     setThemeConfig(config: unknown, notRender?: boolean): void;
     updateConfig(opt: Record<string, unknown>): void;
     setData(data: unknown): void;
-    setLayout(layout: string): void;
+    setLayout(layout: string, notRender?: boolean): void;
     resize(): void;
     on(event: string, fn: (...args: unknown[]) => void): void;
     off(event: string, fn: (...args: unknown[]) => void): void;

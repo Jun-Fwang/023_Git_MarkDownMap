@@ -94,8 +94,9 @@ export function mindMapThemeConfig(name: MindMapThemeName, dark: boolean) {
     // Summaries (PRD M-18): a bracket next to the nodes, then the summary node.
     generalizationLineColor: accent,
     generalizationLineWidth: 2,
+    // Distances: mapLayout.ts for the sideways layouts; these for the others.
     generalizationLineMargin: 14,
-    generalizationNodeMargin: 18,
+    generalizationNodeMargin: 30,
     generalization: {
       fillColor: dark ? '#22324d' : '#e8f0fe',
       borderColor: accent,
