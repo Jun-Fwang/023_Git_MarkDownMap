@@ -1828,19 +1828,12 @@ export function MindMapView({
           top={note.top}
           onSave={saveNote}
           onClose={(byMouse) => {
-            const saved = redrawing.current;
             setNote(null);
-            if (!byMouse) selectNode(noteNode.id, false);
-            // Once the press has reached the map and the note is gone. The map drawn again
-            // has other elements, so the library may never see a click on what was pressed.
-            setTimeout(() => {
-              if (byMouse && saved) {
-                if (redrawing.current) leaveFor(pressed.current);
-                else if (pressed.current) selectNode(pressed.current, false);
-                else mapRef.current?.execCommand('CLEAR_ACTIVE_NODE');
-              }
-              catchKeys();
-            });
+            // What was pressed is selected at once: a key may follow before any timer, and the
+            // map drawn again has other elements, so the library may never see the click.
+            if (byMouse) leaveFor(pressed.current);
+            else selectNode(noteNode.id, false);
+            setTimeout(catchKeys);
           }}
           handle={noteHandle}
         />
