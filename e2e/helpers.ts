@@ -48,6 +48,12 @@ export async function waitForNode(page: Page, title: string) {
   await expect(node(page, title).first()).toBeVisible();
 }
 
+/** Presses one of a node's own buttons, which show while the pointer is on the node. */
+export async function clickNodeButton(page: Page, title: string, name: string) {
+  await node(page, title).hover();
+  await node(page, title).getByRole('button', { name }).click();
+}
+
 /** Switches the focused side's mode with the toolbar: Preview, or an advanced mode from its drop-down. */
 export async function setMode(page: Page, mode: 'editor' | 'preview' | 'mindmap') {
   const bar = page.locator('.mode-switch');

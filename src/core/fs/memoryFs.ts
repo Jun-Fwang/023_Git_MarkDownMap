@@ -77,6 +77,15 @@ export function createMemoryFs(rootName: string, tree: MemoryTree): FileSystem {
       images[free] = `data:${imageType(name) ?? ''};base64,${btoa(binary)}`;
       return free;
     },
+    // Browser demo: a normal download.
+    async exportPng(defaultName, _defaultDir, bytes) {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([bytes.slice()], { type: 'image/png' }));
+      link.download = defaultName;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+      return defaultName;
+    },
     async parentFolder(path) {
       const parent = path.replace(/\/[^/]*$/, '');
       return parent && parent !== path && lookup(parent) !== undefined ? parent : null;

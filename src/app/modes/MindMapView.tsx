@@ -52,6 +52,7 @@ import { ImageBaseContext, showLocalImages, type ImageBase } from '../localImage
 import { Icon } from '../Icon';
 import { BlockList, type EditFlushHandle } from './BlockList';
 import { drawFrames, markFrame } from './mapFrames';
+import { mapToPng } from './mapImage';
 import { notifyCollapsed, type MindMapViewState, type PanelSize } from './mindMapViewState';
 import {
   branchStyle,
@@ -97,6 +98,9 @@ const readLayout = (): Layout => {
 
 /** Names new summaries and frames get until they are named. */
 const GROUP_NAME: Record<GroupKind, string> = { sum: '요약', frame: '묶음' };
+
+/** The look taken with Ctrl+Alt+C, for Ctrl+Alt+V in any map (PRD M-19). */
+let copiedLook: NodeStyle | null = null;
 
 /** Label for nodes created with Tab / Enter (renamed right away). */
 const NEW_TOPIC = '새 주제';
@@ -164,6 +168,7 @@ function toMindMapData(node: OutlineNode, ctx: DataContext, branch = -1, level =
       ...(images.length ? { images } : {}),
       uid: node.id,
       hasPreview: hasPreview(node),
+      level,
       expand: open,
       ...(frames.length ? { frames } : {}),
       ...(summaries.length
@@ -278,6 +283,8 @@ interface MindMapViewProps {
   /** Writes an image next to the document's file and returns its `src`; null when that failed. */
   onSaveImage: (name: string, bytes: Uint8Array) => Promise<string | null>;
   onNotice: (message: string) => void;
+  /** Asks where to save the map as a picture; resolves to its path, or null when cancelled. */
+  onExportPng: (name: string, png: Uint8Array) => Promise<string | null>;
 }
 
 /**
@@ -298,6 +305,7 @@ export function MindMapView({
   viewState,
   onSaveImage,
   onNotice,
+  onExportPng,
 }: MindMapViewProps) {
   const outline = useMemo(() => buildOutline(text, fileName), [text, fileName]);
   const nodesById = useMemo(() => indexById(outline), [outline]);
@@ -1087,6 +1095,11 @@ export function MindMapView({
       }
       const ids = selectedNodes();
       if (!ids.length) return;
+      if (e.ctrlKey && e.altKey && !e.shiftKey && e.code === 'KeyV') {
+        e.preventDefault();
+        if (copiedLook) applyStyle(ids, copiedLook, false);
+        return;
+      }
       const kind =
         ctrl && !e.shiftKey && e.code === 'BracketRight'
           ? 'sum'
@@ -1125,6 +1138,13 @@ export function MindMapView({
       const group = parseGroupId(id);
       const node = nodesById.get(id);
       if (!node && !group) return;
+      if (e.ctrlKey && e.altKey && !e.shiftKey && e.code === 'KeyC') {
+        e.preventDefault();
+        const { bg, bold, shape } = node?.style ?? {};
+        copiedLook = { bg, bold, shape };
+        onNotice('노드 모양을 복사했습니다. 다른 노드에서 Ctrl+Alt+V');
+        return;
+      }
       if (redrawing.current && (e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape')) {
         // The name box of this node is about to open: the key ends the name already typed.
         const name = inputRef.current?.held() ?? '';
@@ -1242,6 +1262,8 @@ export function MindMapView({
     commitName,
     gather,
     dissolve,
+    applyStyle,
+    onNotice,
   ]);
 
   // Ctrl+C / X / V on nodes: the clipboard holds markdown, so it also works with other apps.
@@ -1330,6 +1352,17 @@ export function MindMapView({
     }
   };
 
+  const exportPng = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    const name = fileName.replace(/\.(md|markdown)$/i, '') + '.png';
+    void mapToPng(map, theme)
+      .then(async ({ png, missing }) => {
+        const saved = await onExportPng(name, png);
+        if (saved) onNotice(`저장했습니다: ${saved}${missing ? ` (인터넷 사진 ${missing}장은 빠짐)` : ''}`);
+      })
+      .catch((err) => onNotice(`PNG로 저장하지 못했습니다: ${String(err)}`));
+  };
   const paletteNodes = palette?.ids.flatMap((id) => nodesById.get(id) ?? []) ?? [];
 
   return (
@@ -1400,6 +1433,9 @@ export function MindMapView({
         ))}
         <button className="icon-btn" onClick={() => mapRef.current?.view.fit()} title="전체 보기">
           <Icon name="fit" />
+        </button>
+        <button className="icon-btn text" onClick={exportPng} title="지도 전체를 PNG 그림으로 저장">
+          PNG
         </button>
         <span className="icon-btn mindmap-help" title={SHORTCUTS} aria-label={SHORTCUTS}>
           ?
@@ -1657,7 +1693,7 @@ function NodeInput({
 /**
  * The library measures every custom node's HTML on every redraw (one forced layout
  * per node: ~2 s for 1,000 nodes, PRD §6). A node's size depends only on its label,
- * its 📄 button and whether it is the root, so sizes are cached by that key and a
+ * images, weight and level, so sizes are cached by that key and a
  * redraw after an edit only measures new or renamed nodes.
  */
 const measuredSizes = new Map<string, { width: number; height: number }>();
@@ -1895,13 +1931,15 @@ function createNodeContent(node: MindMapNodeInstance, actions: NodeActions): HTM
   const isRoot = (node as unknown as { isRoot: boolean }).isRoot;
   const wrap = document.createElement('div');
   const bold = !!node.getData('bold');
-  wrap.className = 'mm-node' + (isRoot ? ' root' : '') + (bold ? ' bold' : '');
+  const level = isRoot ? 'root' : node.getData('level') === 1 ? 'second' : '';
+  const summary = parseGroupId(String(node.getData('uid'))) ? 'summary' : '';
+  wrap.className = ['mm-node', level, summary, bold ? 'bold' : ''].filter(Boolean).join(' ');
   if (node.getData('colored')) wrap.style.color = ON_COLOR_TEXT;
   const uid = String(node.getData('uid'));
   const text = String(node.getData('text'));
   const images = (node.getData('images') as ShownImage[] | undefined) ?? [];
   const sizes = images.map((i) => `${i.width}x${i.height}`).join();
-  wrap.dataset.measureKey = `${isRoot ? 'r' : 'n'}|${bold ? 'b' : ''}|${node.getData('hasPreview') ? 1 : 0}|${sizes}|${text}`;
+  wrap.dataset.measureKey = `${level || summary}|${bold ? 'b' : ''}|${sizes}|${text}`;
   let row = wrap;
   if (images.length) {
     wrap.classList.add('with-image');
@@ -1913,8 +1951,15 @@ function createNodeContent(node: MindMapNodeInstance, actions: NodeActions): HTM
   label.textContent = text;
   if (text) row.appendChild(label);
   if (node.getData('hasPreview')) {
-    row.appendChild(nodeButton('📄', '하위 내용 미리보기', () => onPreview(uid)));
-    row.appendChild(nodeButton('▣', '하위 내용을 포함한 프리뷰로 변경', () => onTogglePanel(uid)));
+    // Beside the node, over the line to its parent, and only while the node is pointed at
+    // or selected: they take no room in the map.
+    const buttons = document.createElement('div');
+    buttons.className = 'mm-node-btns' + (isRoot ? ' below' : node.dir === 'left' ? ' right' : '');
+    buttons.append(
+      nodeButton('📄', '하위 내용 미리보기', () => onPreview(uid)),
+      nodeButton('▣', '하위 내용을 포함한 프리뷰로 변경', () => onTogglePanel(uid)),
+    );
+    wrap.append(buttons);
   }
   return wrap;
 }

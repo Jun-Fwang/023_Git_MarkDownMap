@@ -7,6 +7,8 @@ import type { NodeShape, NodeStyle } from '../../core/outline/nodeStyle';
 export const MIND_MAP_THEMES = [
   ['default', '기본'],
   ['colorful', '컬러풀'],
+  ['vivid', '진하게'],
+  ['pastel', '파스텔'],
   ['minimal', '미니멀'],
 ] as const;
 export type MindMapThemeName = (typeof MIND_MAP_THEMES)[number][0];
@@ -57,7 +59,25 @@ const BRANCH_COLORS = {
   dark: ['#ff8a4c', '#4dabf7', '#51cf66', '#da77f2', '#fcc419', '#3bc9db', '#f783ac', '#a9e34b'],
 };
 
+/** Fills that keep white text readable (4.5:1), for both palettes. */
+const VIVID_COLORS = ['#c2410c', '#1a68ab', '#23803a', '#9c36b5', '#a15c07', '#0b7285', '#c2255c', '#4a7010'];
+
+/** Mixes a color into the app's background; `share` 0..1 is how much of it stays. */
+function tint(color: string, dark: boolean, share: number): string {
+  const back = dark ? [0x1e, 0x1f, 0x22] : [255, 255, 255];
+  const mixed = back.map((b, i) => {
+    const c = parseInt(color.slice(1 + 2 * i, 3 + 2 * i), 16);
+    return Math.round(b + (c - b) * share)
+      .toString(16)
+      .padStart(2, '0');
+  });
+  return '#' + mixed.join('');
+}
+
 export const mindMapAccent = (dark: boolean) => (dark ? '#6ea8ff' : '#2f6feb');
+
+/** Root node: white text reads on it in both palettes. */
+const ROOT_FILL = '#2f6feb';
 
 /** Library theme config for a theme in the app's light/dark palette (node text colors come from CSS). */
 export function mindMapThemeConfig(name: MindMapThemeName, dark: boolean) {
@@ -83,7 +103,7 @@ export function mindMapThemeConfig(name: MindMapThemeName, dark: boolean) {
       borderRadius: 8,
       shape: 'rectangle',
     },
-    root: { fillColor: accent, borderColor: accent, borderWidth: 0, borderRadius: 8, shape: 'rectangle' },
+    root: { fillColor: ROOT_FILL, borderColor: ROOT_FILL, borderWidth: 0, borderRadius: 8, shape: 'rectangle' },
     second: {
       fillColor: dark ? '#26282c' : '#ffffff',
       borderColor: line,
@@ -91,7 +111,7 @@ export function mindMapThemeConfig(name: MindMapThemeName, dark: boolean) {
       borderRadius: 6,
       shape: 'rectangle',
       marginX: 80,
-      marginY: 30,
+      marginY: 24,
     },
     node: {
       fillColor: 'transparent',
@@ -99,8 +119,8 @@ export function mindMapThemeConfig(name: MindMapThemeName, dark: boolean) {
       borderWidth: 1,
       borderRadius: 4,
       shape: 'rectangle',
-      marginX: 40,
-      marginY: 4,
+      marginX: 48,
+      marginY: 6,
     },
   };
   if (name === 'colorful') {
@@ -110,6 +130,17 @@ export function mindMapThemeConfig(name: MindMapThemeName, dark: boolean) {
       lineWidth: 2.5,
       root: { ...base.root, fillColor: dark ? '#e9ecef' : '#343a40', borderColor: 'transparent', borderRadius: 10 },
       second: { ...base.second, borderWidth: 2, borderRadius: 14 },
+    };
+  }
+  if (name === 'vivid' || name === 'pastel') {
+    // First-level nodes filled with their branch color.
+    const root = name === 'vivid' ? (dark ? '#e9ecef' : '#343a40') : ROOT_FILL;
+    return {
+      ...base,
+      lineWidth: 2,
+      root: { ...base.root, fillColor: root, borderColor: 'transparent', borderRadius: 12 },
+      second: { ...base.second, borderWidth: name === 'vivid' ? 0 : 1, borderRadius: 8 },
+      node: { ...base.node, borderRadius: 6 },
     };
   }
   if (name === 'minimal') {
@@ -129,9 +160,23 @@ export function mindMapThemeConfig(name: MindMapThemeName, dark: boolean) {
   return base;
 }
 
-/** Library node-data fields for the colorful theme: branch `index` (first-level child order) and depth. */
+/** Library node-data fields for the themes with branch colors: branch `index` (first-level child order) and depth. */
 export function branchStyle(name: MindMapThemeName, dark: boolean, index: number, level: number) {
-  if (name !== 'colorful' || index < 0) return {};
+  if (index < 0) return {};
+  if (name === 'vivid') {
+    const color = VIVID_COLORS[index % VIVID_COLORS.length];
+    return level === 1 ? { lineColor: color, fillColor: color, borderColor: color } : { lineColor: color };
+  }
+  if (name === 'pastel') {
+    const color = BRANCH_COLORS[dark ? 'dark' : 'light'][index % 8];
+    if (level > 2) return { lineColor: color };
+    return {
+      lineColor: color,
+      fillColor: tint(color, dark, level === 1 ? 0.24 : 0.1),
+      borderColor: level === 1 ? color : tint(color, dark, 0.1),
+    };
+  }
+  if (name !== 'colorful') return {};
   const palette = BRANCH_COLORS[dark ? 'dark' : 'light'];
   const color = palette[index % palette.length];
   return level === 1 ? { lineColor: color, borderColor: color } : { lineColor: color };

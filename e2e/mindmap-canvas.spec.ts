@@ -3,7 +3,7 @@
  * as in-canvas preview panels.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { EDITOR, node, openDemoFile, sourceText, waitForNode, activeTab, setMode } from './helpers';
+import { clickNodeButton, EDITOR, node, openDemoFile, sourceText, waitForNode, activeTab, setMode } from './helpers';
 
 const center = async (page: Page, title: string) => {
   const box = (await node(page, title).first().boundingBox())!;
@@ -120,7 +120,7 @@ test('a node can become an in-canvas preview panel with its children hidden, and
   await openDemoFile(page, ['기획', 'PRD.md'], 'mindmap');
   await waitForNode(page, '메모장처럼 가벼운 편집기');
 
-  await node(page, '목표').getByRole('button', { name: '하위 내용을 포함한 프리뷰로 변경' }).click();
+  await clickNodeButton(page, '목표', '하위 내용을 포함한 프리뷰로 변경');
   const panel = page.locator('foreignObject .mm-panel');
   await expect(panel).toBeVisible();
   await expect(panel.locator('.mm-panel-header')).toContainText('목표');
@@ -155,7 +155,7 @@ test('a node can become an in-canvas preview panel with its children hidden, and
 test('a preview panel can be resized by dragging its corner, and the size is kept', async ({ page }) => {
   await openDemoFile(page, ['기획', 'PRD.md'], 'mindmap');
   await waitForNode(page, '목표');
-  await node(page, '목표').getByRole('button', { name: '하위 내용을 포함한 프리뷰로 변경' }).click();
+  await clickNodeButton(page, '목표', '하위 내용을 포함한 프리뷰로 변경');
   const panel = page.locator('foreignObject .mm-panel');
   await expect(panel).toBeVisible();
   const cssSize = () => panel.evaluate((el: HTMLElement) => ({ w: el.offsetWidth, h: el.offsetHeight }));
@@ -197,7 +197,7 @@ test('dragging a panel edge widens what it shows, not just the node box', async 
   // UPDATE_NEEDS round 2: the library's own (invisible) side handle widened only the node box.
   await openDemoFile(page, ['기획', 'PRD.md'], 'mindmap');
   await waitForNode(page, '목표');
-  await node(page, '목표').getByRole('button', { name: '하위 내용을 포함한 프리뷰로 변경' }).click();
+  await clickNodeButton(page, '목표', '하위 내용을 포함한 프리뷰로 변경');
   const panel = page.locator('foreignObject .mm-panel');
   await expect(panel).toBeVisible();
   const measure = () =>
@@ -243,7 +243,7 @@ test('dragging a panel edge widens what it shows, not just the node box', async 
 test('a preview panel opens over the whole window, and its blocks can be edited there', async ({ page }) => {
   await openDemoFile(page, ['기획', 'PRD.md'], 'mindmap');
   await waitForNode(page, '목표');
-  await node(page, '목표').getByRole('button', { name: '하위 내용을 포함한 프리뷰로 변경' }).click();
+  await clickNodeButton(page, '목표', '하위 내용을 포함한 프리뷰로 변경');
   await page
     .locator('foreignObject .mm-panel')
     .getByRole('button', { name: '창 전체로 크게 보기 (편집 가능)' })
@@ -278,7 +278,7 @@ test('a preview panel opens over the whole window, and its blocks can be edited 
 test('closing the full-window panel with ✕ keeps a block edit in progress', async ({ page }) => {
   await openDemoFile(page, ['기획', 'PRD.md'], 'mindmap');
   await waitForNode(page, '목표');
-  await node(page, '목표').getByRole('button', { name: '하위 내용을 포함한 프리뷰로 변경' }).click();
+  await clickNodeButton(page, '목표', '하위 내용을 포함한 프리뷰로 변경');
   await page
     .locator('foreignObject .mm-panel')
     .getByRole('button', { name: '창 전체로 크게 보기 (편집 가능)' })
@@ -301,7 +301,7 @@ test("a panel's expand button shows its children again without drawing the map t
   await waitForNode(page, '메모장처럼 가벼운 편집기');
   const nodes = page.locator('.mindmap-canvas g.smm-node-container > g.smm-node');
   const all = await nodes.count();
-  await node(page, '목표').getByRole('button', { name: '하위 내용을 포함한 프리뷰로 변경' }).click();
+  await clickNodeButton(page, '목표', '하위 내용을 포함한 프리뷰로 변경');
   await expect(page.locator('foreignObject .mm-panel')).toBeVisible();
   await expect(nodes).toHaveCount(all - 2);
 

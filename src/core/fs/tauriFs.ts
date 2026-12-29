@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { exists, readDir, readTextFile, stat, writeTextFile } from '@tauri-apps/plugin-fs';
+import { exists, readDir, readTextFile, stat, writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import { joinPath } from './paths';
 import type { FileSystem } from './types';
 
@@ -60,6 +60,17 @@ export const tauriFs: FileSystem = {
     return invoke<string>('save_image', bytes, {
       headers: { 'x-doc': encodeURIComponent(docPath), 'x-name': encodeURIComponent(name) },
     });
+  },
+
+  async exportPng(defaultName, defaultDir, bytes) {
+    const picked = await save({
+      title: '마인드맵을 PNG로 저장',
+      defaultPath: defaultDir ? joinPath(defaultDir, defaultName) : defaultName,
+      filters: [{ name: 'PNG', extensions: ['png'] }],
+    });
+    if (!picked) return null;
+    await writeFile(picked, bytes);
+    return picked;
   },
 
   parentFolder(path) {

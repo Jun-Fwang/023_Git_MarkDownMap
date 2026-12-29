@@ -33,6 +33,11 @@ export interface FileSystem {
    */
   saveImage(docPath: string, name: string, bytes: Uint8Array): Promise<string>;
   /**
+   * Asks where to save an exported picture and writes it; resolves to its path, or null
+   * when cancelled.
+   */
+  exportPng(defaultName: string, defaultDir: string | null, bytes: Uint8Array): Promise<string | null>;
+  /**
    * The folder above an open folder, made readable (explorer "up" button);
    * null at the top (drive root).
    */
