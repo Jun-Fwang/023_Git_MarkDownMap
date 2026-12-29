@@ -202,7 +202,7 @@ test('Ctrl+F in Preview finds the text shown and replaces it in the source', asy
       const h = CSS.highlights.get('find-current');
       return h ? [...h].map((r) => (r as Range).toString()) : [];
     });
-  expect(await highlighted()).toEqual(['사과']);
+  await expect.poll(highlighted).toEqual(['사과']);
   await page.keyboard.press('Enter');
   await expect(find.locator('.preview-find-count')).toHaveText('2/5');
   await page.keyboard.press('Shift+Enter');

@@ -438,11 +438,18 @@ export function MindMapView({
   const redrawing = useRef(false);
   /** Text after an edit made here; node ids mean nothing until the view has it. */
   const awaiting = useRef<string | null>(null);
+  /**
+   * New data came while the library was drawing. Given to it then, both trees stay on the
+   * canvas (every node twice), so it waits until that drawing is done.
+   */
+  const dataWaiting = useRef(false);
   const redraw = useCallback(() => {
-    if (!mapRef.current) return;
+    const map = mapRef.current;
+    if (!map) return;
     asked.current++;
     redrawing.current = true;
-    mapRef.current.setData(currentData());
+    if (map.renderer.isRendering) dataWaiting.current = true;
+    else map.setData(currentData());
   }, [currentData]);
 
   useImperativeHandle(handle, () => ({
@@ -716,13 +723,8 @@ export function MindMapView({
           return pos ? [{ id: c.id, ...pos }] : [];
         }),
       );
-    // Redraw asked for while the library was still drawing (see expand_btn_click).
-    let redrawAfterRender = false;
     // Headings folded or unfolded in a preview of the same document (PRD P-13).
-    const onFoldElsewhere = () => {
-      if (map?.renderer.isRendering) redrawAfterRender = true;
-      else redraw();
-    };
+    const onFoldElsewhere = () => redraw();
     // Several images are usually ready together: one redraw for all of them.
     let imageTimer: ReturnType<typeof setTimeout> | undefined;
     imageReady.current = () => {
@@ -741,15 +743,15 @@ export function MindMapView({
       started.current = asked.current;
     };
     const onRenderEnd = () => {
+      if (dataWaiting.current) {
+        dataWaiting.current = false;
+        map?.setData(currentData());
+        return;
+      }
       if (started.current !== asked.current) return; // newer data is waiting to be drawn
       redrawing.current = false;
       awaiting.current = null;
       if (map) drawFrames(map, activeFrame.current, frameActions);
-      if (redrawAfterRender) {
-        redrawAfterRender = false;
-        redraw();
-        return;
-      }
       followView();
       if (!initialized) {
         initialized = true;
@@ -911,13 +913,8 @@ export function MindMapView({
           if (n.getData('expand')) collapsed.current.delete(key);
           else collapsed.current.add(key);
           notifyCollapsed(shared.current, onFoldElsewhere);
-          // Expanding a preview panel shows its children again as nodes. The library is
-          // still drawing the expanded node at this point; new data in the middle of that
-          // left both trees on the canvas (every node twice), so redraw once it is done.
-          if (n.getData('expand') && panels.current.delete(key)) {
-            if (map?.renderer.isRendering) redrawAfterRender = true;
-            else redraw();
-          }
+          // Expanding a preview panel shows its children again as nodes.
+          if (n.getData('expand') && panels.current.delete(key)) redraw();
         }, 0);
       });
       foldListener.current = onFoldElsewhere;
@@ -938,6 +935,7 @@ export function MindMapView({
       window.removeEventListener('resize', onResize);
       map?.destroy();
       mapRef.current = null;
+      dataWaiting.current = false;
     };
   }, [anchorOf, toggleCard, selectNode, selectNodes, startRename, apply, currentData, redraw, openPalette, catchKeys]);
 

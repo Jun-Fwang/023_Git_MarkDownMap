@@ -70,3 +70,29 @@ test('an open dialog keeps its keys', async ({ page }) => {
   await setMode(page, 'editor');
   expect(await sourceText(page)).toBe(md);
 });
+
+test('edits in quick succession never leave the map drawn twice', async ({ page }) => {
+  await openMap(page, '# 뿌리\n\n' + Array.from({ length: 40 }, (_, i) => `- 노드${i}\n`).join(''));
+  await waitForNode(page, '노드39');
+  await page.getByTitle('전체 보기').click();
+  await node(page, '노드3').click({ position: { x: 4, y: 4 } });
+  // Two keys from inside the page, the second a little later each time: some of them come
+  // while the map is being drawn. Looked at every time, since the next edit clears the canvas.
+  const counts = await page.evaluate(async () => {
+    const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    const press = (key: string) =>
+      (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent('keydown', { key, code: key, altKey: true, bubbles: true, cancelable: true }),
+      );
+    const seen: number[] = [];
+    for (let gap = 0; gap < 24; gap++) {
+      press('ArrowDown');
+      await wait(gap);
+      press('ArrowUp');
+      await wait(250);
+      seen.push(document.querySelectorAll('g.smm-node').length);
+    }
+    return seen;
+  });
+  expect(counts).toEqual(counts.map(() => 41));
+});
