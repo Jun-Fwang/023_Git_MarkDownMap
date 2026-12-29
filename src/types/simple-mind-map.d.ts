@@ -91,3 +91,13 @@ declare module 'simple-mind-map/src/layouts/LogicalStructure.js' {
   const Layout: { prototype: object };
   export default Layout;
 }
+
+declare module 'simple-mind-map/src/layouts/CatalogOrganization.js' {
+  const Layout: { prototype: object };
+  export default Layout;
+}
+
+declare module 'simple-mind-map/src/layouts/OrganizationStructure.js' {
+  const Layout: { prototype: object };
+  export default Layout;
+}

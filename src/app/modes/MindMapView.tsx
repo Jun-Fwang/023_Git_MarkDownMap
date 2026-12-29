@@ -38,6 +38,7 @@ import {
   deleteNodes,
   duplicateNode,
   groupNodes,
+  minimalEdit,
   moveNodes,
   pasteNodes,
   renameGroup,
@@ -110,6 +111,7 @@ const SHORTCUTS =
 
 /** The parts of the library's Drag plugin instance that MindMapView adjusts. */
 interface DragInternals {
+  onMouseup: (e: unknown) => Promise<void>;
   checkOverlapNode: () => void;
   isDragging: boolean;
 }
@@ -241,6 +243,37 @@ function siblingsBetween(from: string, to: string): string[] | null {
   return Array.from({ length: Math.abs(b - a) + 1 }, (_, i) => `${parent}/${a + (a < b ? i : -i)}`);
 }
 
+interface Shown {
+  text: string;
+  outline: OutlineNode;
+  keys: Map<string, string>;
+}
+
+/**
+ * What to select after the document changed otherwise than by an edit here: the same nodes,
+ * found by their keys. After an undo, the nodes it brought back or changed.
+ */
+function selectionAfter(before: Shown, now: Shown, ids: string[], undone: boolean): string[] {
+  const idOf = new Map([...now.keys].map(([id, key]) => [key, id]));
+  if (undone) {
+    const old = new Set(before.keys.values());
+    const back = allNodes(now.outline).filter((n) => !old.has(now.keys.get(n.id) ?? ''));
+    const top = back.filter((n) => !back.some((o) => n.id.startsWith(o.id + '/')));
+    if (top.length) return top.map((n) => n.id);
+  }
+  const same = ids.flatMap((id) => {
+    const group = parseGroupId(id);
+    const at = idOf.get(before.keys.get(group ? group.parentId : id) ?? '\u0001');
+    if (at === undefined || !group) return at ?? [];
+    const parent = allNodes(now.outline).find((n) => n.id === at);
+    return parent && groupsOf(parent, group.kind).some((g) => g.name === group.name)
+      ? groupId({ ...group, parentId: at })
+      : [];
+  });
+  if (same.length || !undone) return same;
+  return [findNodeAtOffset(now.outline, minimalEdit(before.text, now.text).from).id];
+}
+
 /** Everything on the canvas by id, summary nodes too. */
 function drawnNodes(map: MindMap): Map<string, MindMapNodeInstance> {
   const drawn = new Map<string, MindMapNodeInstance>();
@@ -274,6 +307,8 @@ interface Card {
 
 interface Rename {
   id: string;
+  /** Stable key of the node, to notice that the document changed under the box. */
+  key: string | undefined;
   initial: string;
   /** Started by typing on the selected node: the input already holds the first letter. */
   typed: boolean;
@@ -297,6 +332,7 @@ interface MindMapViewProps {
   /** Writes an image next to the document's file and returns its `src`; null when that failed. */
   onSaveImage: (name: string, bytes: Uint8Array) => Promise<string | null>;
   onNotice: (message: string) => void;
+  onUndo: () => void;
   /** Asks where to save the map as a picture; resolves to its path, or null when cancelled. */
   onExportPng: (name: string, png: Uint8Array) => Promise<string | null>;
 }
@@ -319,6 +355,7 @@ export function MindMapView({
   viewState,
   onSaveImage,
   onNotice,
+  onUndo,
   onExportPng,
 }: MindMapViewProps) {
   const outline = useMemo(() => buildOutline(text, fileName), [text, fileName]);
@@ -436,6 +473,11 @@ export function MindMapView({
   const asked = useRef(0);
   const started = useRef(0);
   const redrawing = useRef(false);
+  /** What the mouse button last went down on: a node or group, or null for empty canvas. */
+  const pressed = useRef<string | null>(null);
+  /** The Drag plugin, to call off a drag with Esc. */
+  const dragRef = useRef<DragInternals | null>(null);
+  const dragCancelled = useRef(false);
   /** Text after an edit made here; node ids mean nothing until the view has it. */
   const awaiting = useRef<string | null>(null);
   /**
@@ -591,8 +633,9 @@ export function MindMapView({
       if (!r) return false;
       const initial = group ? group.name : labelText(text, node!);
       const box = { left: r.left, top: r.top, width: Math.max(r.width + 24, 180), height: r.height };
+      pressed.current = id; // until the mouse is used, leaving the box leaves this node selected
       // At once: until the box is open, the next key would go to the map.
-      flushSync(() => setRename({ id, initial, typed, ...box }));
+      flushSync(() => setRename({ id, key: latest.current.keys.get(id), initial, typed, ...box }));
       return true;
     },
     [nodeRect],
@@ -630,6 +673,13 @@ export function MindMapView({
     panels.current.delete(key);
   }, []);
 
+  /** A name box was left by a click: what was clicked is selected, also after the redraw for the name. */
+  const leaveFor = (id: string | null) => {
+    if (!redrawing.current) return;
+    pending.current = id === null ? null : { id, rename: false };
+    selected.current = id === null ? [] : [id];
+  };
+
   /** Saves a name; Tab goes on with a child, as one undo step. */
   const commitName = useCallback(
     (id: string, value: string, then?: RenameEnd) => {
@@ -639,7 +689,7 @@ export function MindMapView({
         const name = value.replace(/\s+/g, ' ').trim().slice(0, 180);
         const result = name ? renameGroup(text, outline, group, name) : null;
         if (result?.name) apply(result, false, [groupId({ ...group, name: result.name })]);
-        if (then === 'blur') pending.current = null;
+        if (then === 'blur') leaveFor(pressed.current);
         return;
       }
       const node = nodesById.get(id);
@@ -654,8 +704,7 @@ export function MindMapView({
         return;
       }
       apply(renamed);
-      // Left by a click: the node that was clicked stays selected.
-      if (then === 'blur') pending.current = null;
+      if (then === 'blur') leaveFor(pressed.current);
     },
     [apply, reveal],
   );
@@ -699,6 +748,7 @@ export function MindMapView({
     const fixDropDetection = (m: MindMap) => {
       const drag = (m as unknown as { drag?: DragInternals }).drag;
       if (!drag) return;
+      dragRef.current = drag;
       const checkNow = (Drag as unknown as { prototype: DragInternals }).prototype.checkOverlapNode.bind(drag);
       let last = 0;
       drag.checkOverlapNode = () => {
@@ -715,7 +765,11 @@ export function MindMapView({
     const unfixDropDetection = () => {
       if (onReleaseCapture) window.removeEventListener('mouseup', onReleaseCapture, true);
     };
-    const onResize = () => map?.resize();
+    // Also when the explorer opens or the window is split: the library keeps the size and
+    // place of its element, and counts mouse positions from them.
+    const sizes = new ResizeObserver(([entry]) => {
+      if (map && entry.contentRect.width > 0 && entry.contentRect.height > 0) map.resize();
+    });
     const followView = () =>
       setCards((prev) =>
         prev.flatMap((c) => {
@@ -723,6 +777,12 @@ export function MindMapView({
           return pos ? [{ id: c.id, ...pos }] : [];
         }),
       );
+    const followBox = () =>
+      setRename((prev) => {
+        const r = prev && nodeRect(prev.id);
+        if (!r || (Math.abs(r.left - prev.left) < 1 && Math.abs(r.top - prev.top) < 1)) return prev;
+        return { ...prev, left: r.left, top: r.top };
+      });
     // Headings folded or unfolded in a preview of the same document (PRD P-13).
     const onFoldElsewhere = () => redraw();
     // Several images are usually ready together: one redraw for all of them.
@@ -753,6 +813,7 @@ export function MindMapView({
       awaiting.current = null;
       if (map) drawFrames(map, activeFrame.current, frameActions);
       followView();
+      followBox();
       if (!initialized) {
         initialized = true;
         // Open at the part of the document the user was looking at (PRD C-3).
@@ -770,6 +831,12 @@ export function MindMapView({
       }
       const next = pending.current;
       pending.current = null;
+      if (next && !next.also?.length && map && !drawnElement(map, next.id) && !parseGroupId(next.id)) {
+        // Under a folded node: the nearest one that shows.
+        let id: string | null = next.id;
+        while (id && !drawnElement(map, id)) id = parentId(id);
+        if (id) Object.assign(next, { id, rename: false });
+      }
       if (next) {
         const moved = next.anchor && map?.renderer.findNodeByUid(next.id);
         if (moved && next.anchor) {
@@ -842,6 +909,7 @@ export function MindMapView({
         hoverRectColor: mindMapAccent(latest.current.dark),
         hoverRectPadding: 3,
         beforeDragEnd: ({ overlapNodeUid, prevNodeUid, nextNodeUid, beingDragNodeList }) => {
+          if (dragCancelled.current) return true;
           const target = dropTargetFromDrag({ overlapNodeUid, prevNodeUid, nextNodeUid });
           if (target && !parseGroupId(target.targetId)) {
             const { text, outline } = latest.current;
@@ -920,10 +988,11 @@ export function MindMapView({
       foldListener.current = onFoldElsewhere;
       shared.current.listeners.add(onFoldElsewhere);
       map.on('view_data_change', followView);
+      map.on('view_data_change', followBox);
       map.on('node_tree_render_start', onRenderStart);
       map.on('node_tree_render_end', onRenderEnd);
       mapRef.current = map;
-      window.addEventListener('resize', onResize);
+      sizes.observe(mapElRef.current!);
       fixDropDetection(map);
     }, 0);
     return () => {
@@ -932,22 +1001,45 @@ export function MindMapView({
       imageReady.current = () => {};
       state.listeners.delete(onFoldElsewhere);
       unfixDropDetection();
-      window.removeEventListener('resize', onResize);
+      sizes.disconnect();
       map?.destroy();
       mapRef.current = null;
       dataWaiting.current = false;
     };
-  }, [anchorOf, toggleCard, selectNode, selectNodes, startRename, apply, currentData, redraw, openPalette, catchKeys]);
+  }, [
+    anchorOf,
+    toggleCard,
+    selectNode,
+    selectNodes,
+    startRename,
+    apply,
+    currentData,
+    redraw,
+    openPalette,
+    catchKeys,
+    nodeRect,
+  ]);
 
   // The document changed (an edit here, in a card, or undo): redraw from the new outline.
   const firstOutline = useRef(true);
+  const shown = useRef({ text, outline, keys });
   useEffect(() => {
+    const before = shown.current;
+    shown.current = { text, outline, keys };
     if (firstOutline.current) {
       firstOutline.current = false;
       return;
     }
+    if (text !== before.text && text !== awaiting.current) {
+      // Undo, a card, the other side of a split view: ids may mean other nodes now.
+      const here = document.activeElement;
+      const undone = isFocusedPane() && (here === document.body || !!here?.closest('[data-key-catcher]'));
+      const ids = selectionAfter(before, { text, outline, keys }, selected.current, undone);
+      selected.current = ids;
+      pending.current = undone && ids.length ? { id: ids[0], also: ids.slice(1), rename: false } : null;
+    }
     redraw();
-  }, [outline, keys, redraw, imageBase.docPath, imageBase.rootPath]);
+  }, [text, outline, keys, redraw, isFocusedPane, imageBase.docPath, imageBase.rootPath]);
 
   // App theme or mind-map theme switched while the map is open.
   const firstDark = useRef(true);
@@ -1116,6 +1208,12 @@ export function MindMapView({
       if (fullscreenRef.current || !isFocusedPane() || dialogOpen()) return;
       // A focused button or menu keeps the keys that work it.
       if (/^(Enter|Tab| |Arrow.*)$/.test(e.key) && onControl(e.target, mapElRef.current)) return;
+      if (e.key === 'Escape' && dragRef.current?.isDragging) {
+        e.preventDefault();
+        dragCancelled.current = true;
+        void dragRef.current.onMouseup(e);
+        return;
+      }
       const { text, outline, nodesById, keys } = latest.current;
       const ctrl = e.ctrlKey && !e.altKey;
       if (ctrl && !e.shiftKey && e.code === 'KeyA') {
@@ -1345,6 +1443,15 @@ export function MindMapView({
     const el = canvasRef.current!;
     const onDown = (e: MouseEvent) => {
       if (e.button === 2) beforeRightClick.current = selectedNodes();
+      const at = e.target as Element;
+      if (!mapElRef.current?.contains(at)) return; // the toolbar, a card…
+      dragCancelled.current = false;
+      const map = mapRef.current;
+      if (!map) return;
+      const frame = at.closest<SVGGElement>('.mm-frame');
+      const el = at.closest('g.smm-node');
+      const hit = el && [...drawnNodes(map)].find(([, n]) => n.group?.node === el);
+      pressed.current = frame?.dataset.group ?? hit?.[0] ?? null;
     };
     el.addEventListener('mousedown', onDown, true);
     return () => el.removeEventListener('mousedown', onDown, true);
@@ -1401,6 +1508,7 @@ export function MindMapView({
       .catch((err) => onNotice(`PNG로 저장하지 못했습니다: ${String(err)}`));
   };
   // The nodes moved or are gone (a key, undo): the palette would change others.
+  if (rename && rename.key !== keys.get(rename.id)) setRename(null);
   if (palette?.ids.some((id, i) => !parseGroupId(id) && keys.get(id) !== palette.keys[i])) setPalette(null);
   const paletteNodes = palette?.ids.flatMap((id) => nodesById.get(id) ?? []) ?? [];
 
@@ -1537,6 +1645,7 @@ export function MindMapView({
           return !!id && startRename(id, true);
         }}
         onDone={finishRename}
+        onUndo={onUndo}
         handle={inputRef}
       />
       {cards.map((card) => {
@@ -1656,16 +1765,21 @@ function NodeInput({
   rename,
   onTyping,
   onDone,
+  onUndo,
   handle,
 }: {
   rename: Rename | null;
   /** A letter was typed on the selected node. False: it cannot be renamed; 'wait': the map is being redrawn. */
   onTyping: () => boolean | 'wait';
   onDone: (value: string | null, then?: RenameEnd) => void;
+  /** Ctrl+Z in a box where nothing was changed: the box closes and the map takes the key. */
+  onUndo: () => void;
   handle: Ref<NodeInputHandle>;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const editing = useRef(false);
+  /** The box the input is set up for; one that only moved keeps what was typed. */
+  const opened = useRef<string | null>(null);
   const finish = (value: string | null, then?: RenameEnd) => {
     if (!editing.current) return;
     editing.current = false;
@@ -1682,6 +1796,11 @@ function NodeInput({
   }));
   useLayoutEffect(() => {
     const input = inputRef.current!;
+    const box = rename && `${rename.id} ${rename.key}`;
+    if (box === opened.current) return;
+    opened.current = box;
+    // Closed from outside: the document changed and the node is not there any more.
+    if (!rename && editing.current) input.value = '';
     editing.current = !!rename;
     if (!rename || rename.typed) return;
     input.value = rename.initial;
@@ -1709,6 +1828,24 @@ function NodeInput({
       onInput={typing}
       onKeyDown={(e) => {
         if (!editing.current) return; // the map's own keys
+        const input = e.currentTarget;
+        const ctrl = e.ctrlKey || e.metaKey;
+        if (ctrl && !e.altKey && !e.nativeEvent.isComposing && (e.code === 'KeyZ' || e.code === 'KeyY')) {
+          // The browser's own undo would go on in the document behind the box.
+          e.preventDefault();
+          e.stopPropagation();
+          const initial = rename?.initial ?? '';
+          if (input.value !== initial && !e.shiftKey && e.code === 'KeyZ') {
+            input.value = initial;
+            input.select();
+          } else if (e.code === 'KeyZ' && !e.shiftKey) {
+            finish(null);
+            onUndo();
+          }
+          return;
+        }
+        // Ctrl+S, Ctrl+Tab… are the app's.
+        if ((ctrl || e.altKey) && !/^(Key[ACVX]|Arrow.*|Home|End|Backspace|Delete)$/.test(e.code)) return;
         e.stopPropagation();
         if (e.nativeEvent.isComposing) return;
         if (e.key === 'Enter') {
@@ -1716,7 +1853,7 @@ function NodeInput({
           finish(e.currentTarget.value);
         } else if (e.key === 'Tab') {
           e.preventDefault();
-          finish(e.currentTarget.value, 'child');
+          if (!e.shiftKey) finish(e.currentTarget.value, 'child');
         } else if (e.key === 'Escape') {
           e.preventDefault();
           finish(null);

@@ -1120,6 +1120,7 @@ export function Workspace({
                             viewState={mindMapState(paneDoc.id)}
                             onSaveImage={(name, bytes) => saveImageFor(paneDoc.id, name, bytes)}
                             onNotice={setNotice}
+                            onUndo={() => editors.current.get(paneDoc.id)?.undo()}
                             onExportPng={(name, png) =>
                               fileSystem.exportPng(name, paneDoc.path ? parentDir(paneDoc.path) : null, png)
                             }

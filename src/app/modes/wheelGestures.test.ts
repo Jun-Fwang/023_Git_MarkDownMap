@@ -53,11 +53,27 @@ describe('pinchFactor', () => {
 describe('handleWheel', () => {
   const setup = () => {
     const view = { scale: 1, translateXY: vi.fn(), setScale: vi.fn(), enlarge: vi.fn(), narrow: vi.fn() };
-    const target = { view, toPos: (x: number, y: number) => ({ x: x - 10, y: y - 20 }), minScale: 0.2, maxScale: 4, pageHeight: 600 };
+    const target = {
+      view,
+      toPos: (x: number, y: number) => ({ x: x - 10, y: y - 20 }),
+      minScale: 0.2,
+      maxScale: 4,
+      pageHeight: 600,
+    };
     return { view, target, classifier: new WheelClassifier() };
   };
   const event = (over: Partial<WheelEvent>) =>
-    ({ deltaX: 0, deltaY: 0, deltaMode: 0, ctrlKey: false, metaKey: false, clientX: 110, clientY: 220, timeStamp: 0, ...over }) as WheelEvent;
+    ({
+      deltaX: 0,
+      deltaY: 0,
+      deltaMode: 0,
+      ctrlKey: false,
+      metaKey: false,
+      clientX: 110,
+      clientY: 220,
+      timeStamp: 0,
+      ...over,
+    }) as WheelEvent;
 
   it('two fingers pan the canvas with the content following the fingers', () => {
     const { view, target, classifier } = setup();
@@ -82,7 +98,9 @@ describe('handleWheel', () => {
 
   it('the mouse wheel zooms around the pointer, wheel up = in', () => {
     const { view, target, classifier } = setup();
-    expect(handleWheel(target, classifier, event({ deltaY: -100, wheelDeltaY: 120 } as Partial<WheelEvent>))).toBe('notch');
+    expect(handleWheel(target, classifier, event({ deltaY: -100, wheelDeltaY: 120 } as Partial<WheelEvent>))).toBe(
+      'notch',
+    );
     expect(view.enlarge).toHaveBeenCalledWith(100, 200, false);
     handleWheel(target, classifier, event({ deltaY: 100, wheelDeltaY: -120, timeStamp: 1000 } as Partial<WheelEvent>));
     expect(view.narrow).toHaveBeenCalledWith(100, 200, false);

@@ -24,6 +24,11 @@ export async function mapToPng(map: MindMap, theme: string): Promise<{ png: Uint
   draw.querySelectorAll('.active').forEach((el) => el.classList.remove('active'));
   draw.querySelectorAll('.smm-hover-node, .mm-node-btns, .mm-image-resize').forEach((el) => el.remove());
   const missing = inlineImages(source, draw, scale);
+  draw.querySelectorAll('.smm-expand-btn').forEach((el) => !el.textContent?.trim() && el.remove());
+  // The library's own notes, in a namespace the new picture does not know: it would not open.
+  draw.querySelectorAll('*').forEach((el) => {
+    for (const { name } of [...el.attributes]) if (name.startsWith('svgjs:')) el.removeAttribute(name);
+  });
 
   // An SVG picture sees nothing of the page: it gets the page's own style sheets.
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

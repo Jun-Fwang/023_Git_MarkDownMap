@@ -1,4 +1,13 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState, type Ref } from 'react';
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type Ref,
+} from 'react';
 import { renderBlocks } from '../../core/markdown/blocks';
 import { foldState, foldToLevel, unfoldAt } from '../../core/outline/fold';
 import { stableKeys } from '../../core/outline/navigation';
@@ -125,21 +134,27 @@ export function PreviewView({
       )}
       {levels.length > 0 && (
         <div className="preview-fold-tools" role="toolbar" aria-label="제목 접기">
-          <button onClick={() => changeFolds(() => foldToLevel(outline, keys, collapsed, levels[0]))} title="모든 제목 접기">
+          <button
+            onClick={() => changeFolds(() => foldToLevel(outline, keys, collapsed, levels[0]))}
+            title="모든 제목 접기"
+          >
             모두 접기
           </button>
-          <button onClick={() => changeFolds(() => foldToLevel(outline, keys, collapsed, null))} title="모든 제목 펼치기">
+          <button
+            onClick={() => changeFolds(() => foldToLevel(outline, keys, collapsed, null))}
+            title="모든 제목 펼치기"
+          >
             모두 펼치기
           </button>
           {levels.slice(1).map((level) => (
-              <button
-                key={level}
-                onClick={() => changeFolds(() => foldToLevel(outline, keys, collapsed, level))}
-                title={`${'#'.repeat(level)} 제목까지만 보기`}
-              >
-                {'#'.repeat(level)}까지
-              </button>
-            ))}
+            <button
+              key={level}
+              onClick={() => changeFolds(() => foldToLevel(outline, keys, collapsed, level))}
+              title={`${'#'.repeat(level)} 제목까지만 보기`}
+            >
+              {'#'.repeat(level)}까지
+            </button>
+          ))}
         </div>
       )}
       <BlockList text={text} onEdit={onEdit} handle={listHandle} appendable fold={fold} onToggleFold={toggleFold} />

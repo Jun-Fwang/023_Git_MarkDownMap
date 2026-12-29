@@ -1,4 +1,5 @@
 import type { MindMapNodeInstance } from 'simple-mind-map';
+import CatalogOrganization from 'simple-mind-map/src/layouts/CatalogOrganization.js';
 import LogicalStructure from 'simple-mind-map/src/layouts/LogicalStructure.js';
 import MindMapLayout from 'simple-mind-map/src/layouts/MindMap.js';
 import type { Group } from '../../core/outline/groups';
@@ -44,6 +45,7 @@ interface Summary {
 }
 
 interface Layout {
+  doLayout(callback: (root: LayoutNode) => void): void;
   root: LayoutNode;
   adjustTopValue(): void;
   updateChildren(children: LayoutNode[], prop: 'top', offset: number): void;
@@ -147,9 +149,18 @@ export function frameBoxes(layout: unknown, node: LayoutNode): { frame: Group; b
   const measured = measure(node, placed).filter((m) => m.span.frame);
   return frames.map((frame) => {
     const i = measured.findIndex((m) => m.span.first === frame.first && m.span.last === frame.last);
-    return { frame, box: measured.splice(i, 1)[0].box };
+    const { box } = measured.splice(i, 1)[0];
+    // Wide enough for its label, on the side away from the root.
+    const more = labelWidth(frame.name) - (box.right - box.left);
+    if (more > 0 && node.children[frame.first].dir === 'left') box.left -= more;
+    else if (more > 0) box.right += more;
+    return { frame, box };
   });
 }
+
+/** About the width a frame's label takes, up to a limit. */
+const labelWidth = (name: string) =>
+  Math.min(220, 28 + [...name].reduce((w, c) => w + (c.charCodeAt(0) > 0x2e80 ? 12 : 7), 0));
 
 /** Moves the children of `node` on one side apart; returns the height added. */
 function makeRoom(layout: Layout, node: LayoutNode, side: LayoutNode[]): number {
@@ -221,3 +232,36 @@ function patch(proto: Layout, twoSided: boolean) {
 
 patch(LogicalStructure.prototype as Layout, false);
 patch(MindMapLayout.prototype as Layout, true);
+
+// In the list layout nodes stand close below each other: frames get their room there too.
+const list = CatalogOrganization.prototype as Layout;
+const doListLayout = list.doLayout;
+list.doLayout = function (callback) {
+  doListLayout.call(this, (root) => {
+    if (root) makeRoomInList(root);
+    callback(root);
+  });
+};
+
+/** Moves what is below frames down; returns the height added. */
+function makeRoomInList(node: LayoutNode): number {
+  if (node.getData('expand') === false) return 0;
+  const frames = (node.getData('frames') as Group[] | undefined) ?? [];
+  let added = 0;
+  node.children.forEach((child, i) => {
+    // First-level nodes stand side by side.
+    if (!node.isRoot) {
+      added += frames.filter((f) => f.first === i).length * (FRAME_PAD.top + GAP);
+      moveDown(child, added);
+    }
+    added += makeRoomInList(child);
+    if (!node.isRoot) added += frames.filter((f) => f.last === i).length * (FRAME_PAD.bottom + GAP);
+  });
+  return added;
+}
+
+function moveDown(node: LayoutNode, by: number) {
+  if (!by) return;
+  node.top += by;
+  node.children.forEach((c) => moveDown(c, by));
+}
