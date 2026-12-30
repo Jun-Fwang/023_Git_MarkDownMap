@@ -238,7 +238,7 @@ test('Korean composed inside a bold name stays bold', async ({ page }) => {
 test('the map keys are not taken while a node is only selected', async ({ page }) => {
   await openMap(page);
   await node(page, '사과').click({ position: { x: 8, y: 8 } });
-  await expect(page.locator('g.smm-node.active')).toHaveCount(1);
+  await expect(page.locator('[data-key-catcher] .ProseMirror')).toBeFocused();
   await page.keyboard.press('Control+b');
   await page.keyboard.press('Control+i');
   await page.keyboard.type('새 이름');
