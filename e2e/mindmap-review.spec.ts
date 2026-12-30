@@ -124,7 +124,7 @@ test('the keyboard gets back to a frame and a summary', async ({ page }) => {
 
 test.describe('while naming', () => {
   const MD = '# 뿌리\n\n- 가\n  - 가1\n  - 가2\n- 나\n- 다\n';
-  const box = (page: Page) => page.locator('.mindmap-rename');
+  const box = (page: Page) => page.locator('.mindmap-rename .ProseMirror');
 
   test('a click on another node selects that one, a click on the canvas none', async ({ page }) => {
     await openMap(page, MD);
@@ -154,7 +154,7 @@ test.describe('while naming', () => {
     await expect(box(page)).toBeVisible();
     await page.keyboard.type('XX');
     await page.keyboard.press('Control+z');
-    await expect(box(page)).toHaveValue('새 주제');
+    await expect(box(page)).toHaveText('새 주제');
     await page.keyboard.press('Control+z');
     await expect(box(page)).toHaveCount(0);
     await expect(node(page, '새 주제')).toHaveCount(0);
@@ -169,7 +169,7 @@ test.describe('while naming', () => {
     await page.keyboard.press('F2');
     await page.keyboard.type('라');
     await page.keyboard.press('Shift+Tab');
-    await expect(box(page)).toHaveValue('라');
+    await expect(box(page)).toHaveText('라');
     await page.keyboard.press('Control+s');
     await waitForNode(page, '라');
     await expect(node(page, '새 주제')).toHaveCount(0);
@@ -189,7 +189,7 @@ test.describe('while naming', () => {
         return Math.abs(a!.x - b!.x) < 15 && Math.abs(a!.y - b!.y) < 15;
       })
       .toBe(true);
-    await expect(box(page)).toHaveValue('쓰는 중');
+    await expect(box(page)).toHaveText('쓰는 중');
   });
 });
 

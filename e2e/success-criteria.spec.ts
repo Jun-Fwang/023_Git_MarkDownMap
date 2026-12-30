@@ -25,7 +25,7 @@ test('1. editing across the three modes loses nothing', async ({ page }) => {
   await waitForNode(page, '추가 섹션');
   await node(page, '추가 섹션').click();
   await page.keyboard.press('Tab');
-  const rename = page.locator('.mindmap-rename');
+  const rename = page.locator('.mindmap-rename .ProseMirror');
   await expect(rename).toBeFocused();
   await rename.fill('새 하위');
   await rename.press('Enter');

@@ -3,7 +3,6 @@ import {
   useContext,
   useEffect,
   useImperativeHandle,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -18,6 +17,7 @@ import Select from 'simple-mind-map/src/plugins/Select.js';
 import './svgFastTranslate';
 import { linkId, linksOf, parseLinkId } from '../../core/outline/links';
 import { isPartlyBold, labelHtml } from '../../core/markdown/label';
+import { labelRuns } from '../../core/markdown/labelRuns';
 import { groupId, groupsOf, parseGroupId, type GroupKind } from '../../core/outline/groups';
 import { dropTargetFromDrag, navigate, stableKeys, type Direction } from '../../core/outline/navigation';
 import {
@@ -56,6 +56,7 @@ import { isTextInput } from '../dom';
 import { ImageBaseContext, showLocalImages, type ImageBase } from '../localImages';
 import { Icon } from '../Icon';
 import { BlockList, type EditFlushHandle } from './BlockList';
+import { NodeInput, type NamePlace, type NodeInputHandle, type Rename, type RenameEnd } from './NodeInput';
 import { drawLinks } from './mapLinks';
 import { createMark, markLook, markName } from './nodeMarks';
 import { drawFrames, markFrame } from './mapFrames';
@@ -333,6 +334,58 @@ function drawnElement(map: MindMap, id: string): Element | null {
   return frames.find((g) => g.dataset.group === id)?.querySelector('.mm-frame-label') ?? null;
 }
 
+/** Below this zoom the name box stays readable instead of shrinking with the map. */
+const MIN_NAME_SCALE = 0.8;
+
+/** Where the name box covers a drawn node, summary, frame or line so that its text stays where it was. */
+function namePlace(el: Element, canvas: HTMLElement): NamePlace {
+  const box = canvas.getBoundingClientRect();
+  const whole = el.getBoundingClientRect();
+  const node = el.querySelector<HTMLElement>('.mm-node');
+  const row = node?.querySelector<HTMLElement>(':scope > .mm-node-row') ?? node;
+  const label = row?.querySelector<HTMLElement>(':scope > span:not([class])');
+  if (!node || !row || !label) {
+    return {
+      left: whole.left - box.left,
+      top: whole.top - box.top,
+      scale: 1,
+      minWidth: Math.max(whole.width, 120),
+      minHeight: whole.height,
+      maxWidth: 340,
+      className: 'plain',
+      style: {},
+      task: '',
+    };
+  }
+  const real = node.getBoundingClientRect().width / node.offsetWidth || 1;
+  const scale = Math.max(real, MIN_NAME_SCALE);
+  const area = row.getBoundingClientRect();
+  const text = label.getBoundingClientRect();
+  const look = getComputedStyle(node);
+  // From the node's own edge, or just before the text when an image or a marker is there.
+  const first = row === node && row.firstElementChild === label;
+  const pad = first ? parseFloat(look.paddingLeft) : 4;
+  const end = row === node ? parseFloat(look.paddingRight) : 4;
+  const shape = el.querySelector('.smm-node-shape');
+  const fill = shape ? getComputedStyle(shape).fill : 'none';
+  return {
+    left: text.left - box.left - pad * scale,
+    top: area.top - box.top,
+    scale,
+    minWidth: Math.max((area.right - text.left) / real + pad, 48),
+    minHeight: area.height / real,
+    maxWidth: parseFloat(getComputedStyle(row).maxWidth) - (text.left - area.left) / real + pad,
+    className: node.className.replace(/\b(part-bold|with-image)\b/g, '').trim(),
+    style: {
+      paddingLeft: pad,
+      paddingRight: end,
+      ...(node.style.color ? { color: node.style.color } : {}),
+      ...(fill === 'none' || /, 0\)$/.test(fill) ? {} : { backgroundColor: fill }),
+    },
+    task: '',
+  };
+}
+
 // Must match .mindmap-card in styles.css.
 const CARD_WIDTH = 340;
 const CARD_MAX_HEIGHT = 320;
@@ -341,19 +394,6 @@ interface Card {
   id: string;
   left: number;
   top: number;
-}
-
-interface Rename {
-  id: string;
-  /** Stable key of the node, to notice that the document changed under the box. */
-  key: string | undefined;
-  initial: string;
-  /** Started by typing on the selected node: the input already holds the first letter. */
-  typed: boolean;
-  left: number;
-  top: number;
-  width: number;
-  height: number;
 }
 
 interface MindMapViewProps {
@@ -674,25 +714,24 @@ export function MindMapView({
     [selectNodes],
   );
 
-  const startRename = useCallback(
-    (id: string, typed = false): boolean => {
-      const { text, nodesById } = latest.current;
-      const node = nodesById.get(id);
-      const group = parseGroupId(id);
-      const link = parseLinkId(id) && linksOf(latest.current.outline).find((l) => linkId(l) === id);
-      // The virtual root is the file name, not text in the document.
-      if (!group && !link && (!node || (node.kind === 'root' && node.depth === 0))) return false;
-      const r = nodeRect(id);
-      if (!r) return false;
-      const initial = link ? link.text : group ? group.name : labelText(text, node!);
-      const box = { left: r.left, top: r.top, width: Math.max(r.width + 24, 180), height: r.height };
-      pressed.current = id; // until the mouse is used, leaving the box leaves this node selected
-      // At once: until the box is open, the next key would go to the map.
-      flushSync(() => setRename({ id, key: latest.current.keys.get(id), initial, typed, ...box }));
-      return true;
-    },
-    [nodeRect],
-  );
+  const startRename = useCallback((id: string, typed = false): boolean => {
+    const { text, nodesById } = latest.current;
+    const node = nodesById.get(id);
+    const group = parseGroupId(id);
+    const link = parseLinkId(id) && linksOf(latest.current.outline).find((l) => linkId(l) === id);
+    // The virtual root is the file name, not text in the document.
+    if (!group && !link && (!node || (node.kind === 'root' && node.depth === 0))) return false;
+    const el = mapRef.current && drawnElement(mapRef.current, id);
+    if (!el || !canvasRef.current) return false;
+    const initial = link ? link.text : group ? group.name : labelText(text, node!);
+    const runs = group || link ? null : labelRuns(text, node!.content, node!.labelRange?.[1] ?? 0);
+    const task = node?.task == null ? '' : node.task ? '☑ ' : '☐ ';
+    const place = { ...namePlace(el, canvasRef.current), task };
+    pressed.current = id; // until the mouse is used, leaving the box leaves this node selected
+    // At once: until the box is open, the next key would go to the map.
+    flushSync(() => setRename({ id, key: latest.current.keys.get(id), initial, runs, typed, place }));
+    return true;
+  }, []);
 
   /**
    * Applies a treeOps result to the document and remembers what to select afterwards:
@@ -861,9 +900,12 @@ export function MindMapView({
       );
     const followBox = () =>
       setRename((prev) => {
-        const r = prev && nodeRect(prev.id);
-        if (!r || (Math.abs(r.left - prev.left) < 1 && Math.abs(r.top - prev.top) < 1)) return prev;
-        return { ...prev, left: r.left, top: r.top };
+        const el = prev && map && drawnElement(map, prev.id);
+        if (!el) return prev;
+        const { task, ...old } = prev.place;
+        const now = namePlace(el, canvasRef.current!);
+        const same = Math.abs(now.left - old.left) < 1 && Math.abs(now.top - old.top) < 1 && now.scale === old.scale;
+        return same ? prev : { ...prev, place: { ...now, task } };
       });
     // Headings folded or unfolded in a preview of the same document (PRD P-13).
     const onFoldElsewhere = () => redraw();
@@ -2033,127 +2075,6 @@ function FullscreenPanel({
         <BlockList text={text} range={range} onEdit={onEdit} handle={flushRef} />
       </div>
     </div>
-  );
-}
-
-// ----- rename box ---------------------------------------------------------------------------
-
-interface NodeInputHandle {
-  commit(): void;
-  focus(): void;
-  /** Letters typed before the name box could open. */
-  held(): string;
-  clear(): void;
-}
-
-/** How naming ended, when not with Enter: Tab (go on with a child) or a click elsewhere. */
-type RenameEnd = 'child' | 'blur';
-
-/**
- * The name box over a node: Enter / click away saves, Tab saves and adds a child, Esc cancels.
- * Between edits the same element stays in the page, invisible and focused, and waits for a
- * letter; replacing it when naming starts would break off the Korean letter being composed.
- */
-function NodeInput({
-  rename,
-  onTyping,
-  onDone,
-  onUndo,
-  handle,
-}: {
-  rename: Rename | null;
-  /** A letter was typed on the selected node. False: it cannot be renamed; 'wait': the map is being redrawn. */
-  onTyping: () => boolean | 'wait';
-  onDone: (value: string | null, then?: RenameEnd) => void;
-  /** Ctrl+Z in a box where nothing was changed: the box closes and the map takes the key. */
-  onUndo: () => void;
-  handle: Ref<NodeInputHandle>;
-}) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const editing = useRef(false);
-  /** The box the input is set up for; one that only moved keeps what was typed. */
-  const opened = useRef<string | null>(null);
-  const finish = (value: string | null, then?: RenameEnd) => {
-    if (!editing.current) return;
-    editing.current = false;
-    inputRef.current!.value = '';
-    onDone(value, then);
-  };
-  useImperativeHandle(handle, () => ({
-    commit: () => finish(inputRef.current?.value ?? null),
-    focus: () => inputRef.current?.focus({ preventScroll: true }),
-    held: () => (editing.current ? '' : (inputRef.current?.value ?? '')),
-    clear: () => {
-      inputRef.current!.value = '';
-    },
-  }));
-  useLayoutEffect(() => {
-    const input = inputRef.current!;
-    const box = rename && `${rename.id} ${rename.key}`;
-    if (box === opened.current) return;
-    opened.current = box;
-    // Closed from outside: the document changed and the node is not there any more.
-    if (!rename && editing.current) input.value = '';
-    editing.current = !!rename;
-    if (!rename || rename.typed) return;
-    input.value = rename.initial;
-    input.focus({ preventScroll: true });
-    input.select();
-  }, [rename]);
-  const typing = () => {
-    if (editing.current) return;
-    const started = onTyping();
-    if (started === 'wait') return;
-    if (started) editing.current = true;
-    else inputRef.current!.value = '';
-  };
-  return (
-    <input
-      ref={inputRef}
-      className={rename ? 'mindmap-rename' : 'mindmap-key-catcher'}
-      style={rename ? { left: rename.left, top: rename.top, width: rename.width, minHeight: rename.height } : undefined}
-      data-key-catcher={rename ? undefined : ''}
-      aria-label="주제 이름"
-      autoComplete="off"
-      spellCheck={false}
-      tabIndex={rename ? undefined : -1}
-      onCompositionStart={typing}
-      onInput={typing}
-      onKeyDown={(e) => {
-        if (!editing.current) return; // the map's own keys
-        const input = e.currentTarget;
-        const ctrl = e.ctrlKey || e.metaKey;
-        if (ctrl && !e.altKey && !e.nativeEvent.isComposing && (e.code === 'KeyZ' || e.code === 'KeyY')) {
-          // The browser's own undo would go on in the document behind the box.
-          e.preventDefault();
-          e.stopPropagation();
-          const initial = rename?.initial ?? '';
-          if (input.value !== initial && !e.shiftKey && e.code === 'KeyZ') {
-            input.value = initial;
-            input.select();
-          } else if (e.code === 'KeyZ' && !e.shiftKey) {
-            finish(null);
-            onUndo();
-          }
-          return;
-        }
-        // Ctrl+S, Ctrl+Tab… are the app's.
-        if ((ctrl || e.altKey) && !/^(Key[ACVX]|Arrow.*|Home|End|Backspace|Delete)$/.test(e.code)) return;
-        e.stopPropagation();
-        if (e.nativeEvent.isComposing) return;
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          finish(e.currentTarget.value);
-        } else if (e.key === 'Tab') {
-          e.preventDefault();
-          if (!e.shiftKey) finish(e.currentTarget.value, 'child');
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          finish(null);
-        }
-      }}
-      onBlur={(e) => finish(e.currentTarget.value, 'blur')}
-    />
   );
 }
 

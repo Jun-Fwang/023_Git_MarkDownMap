@@ -34,7 +34,7 @@ test('Ctrl+] gathers the selected nodes into one summary node, which can be name
   await click(page, '저녁', ['Shift']);
   await expect(active(page)).toHaveCount(3);
   await page.keyboard.press('Control+]');
-  await expect(page.locator('.mindmap-rename')).toHaveValue('요약');
+  await expect(page.locator('.mindmap-rename .ProseMirror')).toHaveText('요약');
   await page.keyboard.type('Day one');
   await page.keyboard.press('Enter');
   await waitForNode(page, 'Day one');
@@ -71,7 +71,7 @@ test('Ctrl+Shift+B frames nodes; the frame makes room, is renamed and removed', 
   await click(page, '공항');
   await click(page, '숙소', ['Control']);
   await page.keyboard.press('Control+Shift+B');
-  await expect(page.locator('.mindmap-rename')).toHaveValue('묶음');
+  await expect(page.locator('.mindmap-rename .ProseMirror')).toHaveText('묶음');
   await page.keyboard.type('Move');
   await page.keyboard.press('Enter');
   const label = page.locator('.mm-frame-label');

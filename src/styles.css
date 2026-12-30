@@ -2097,17 +2097,47 @@ kbd {
 }
 
 /* MindMap editing */
+/*
+ * The name box lies over its node and looks like it (PRD M-22): it has the classes of the
+ * node's .mm-node, in the node's units, scaled as the map is.
+ */
 .mindmap-rename {
   position: absolute;
   z-index: 20;
-  padding: 4px 8px;
-  border: 2px solid var(--accent);
+  box-sizing: border-box;
+  width: max-content;
   border-radius: 6px;
-  outline: none;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
   background: var(--bg);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.2);
+  transform-origin: 0 0;
+  cursor: text;
+}
+
+.mindmap-rename.plain {
+  padding: 4px 8px;
   color: var(--fg);
   font: 14px var(--font-ui);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.2);
+}
+
+.mindmap-rename .ProseMirror {
+  flex: 1;
+  min-width: 1em;
+  outline: none;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.mindmap-rename[data-task] .ProseMirror > div::before {
+  content: var(--task);
+}
+
+.mindmap-rename .mm-name-atom:empty::before {
+  content: '▫';
+  opacity: 0.5;
 }
 
 /* The name box between edits: focused but unseen, waiting for a letter. */
@@ -2121,6 +2151,8 @@ kbd {
   border: 0;
   outline: none;
   opacity: 0;
+  overflow: hidden;
+  white-space: pre-wrap;
   pointer-events: none;
 }
 

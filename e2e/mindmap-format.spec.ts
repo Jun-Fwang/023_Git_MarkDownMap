@@ -49,8 +49,8 @@ test('the formats stay when a node is renamed or moved', async ({ page }) => {
   await openMap(page);
   await node(page, '사과').click({ position: { x: 8, y: 8 } });
   await page.keyboard.press('F2');
-  const box = page.locator('.mindmap-rename');
-  await expect(box).toHaveValue('사과 <span style="color:red">빨강</span> 배');
+  const box = page.locator('.mindmap-rename .ProseMirror');
+  await expect(box).toHaveText('사과 빨강 배');
   await page.keyboard.press('End');
   await page.keyboard.type('!');
   await page.keyboard.press('Enter');

@@ -28,7 +28,7 @@ test('Ctrl+Shift+L and a click draw a line, which is named, undone and removed',
   const line = page.locator('.mm-link');
   await expect(line).toHaveClass(/active/);
   await page.keyboard.press('F2');
-  await page.locator('.mindmap-rename').fill('원인');
+  await page.locator('.mindmap-rename .ProseMirror').fill('원인');
   await page.keyboard.press('Enter');
   await expect(line.locator('.mm-link-label')).toHaveText('원인');
   // Inside a folded node there is no end to draw to.
@@ -181,7 +181,7 @@ test('after an unchanged note the next letter starts the name box', async ({ pag
   await click(page, '나');
   await page.keyboard.press('F4');
   await page.keyboard.press('Escape');
-  await expect(page.locator('[data-key-catcher]')).toBeFocused();
+  await expect(page.locator('[data-key-catcher] .ProseMirror')).toBeFocused();
 });
 
 test('Alt let go just before the button still moves only the place', async ({ page }) => {

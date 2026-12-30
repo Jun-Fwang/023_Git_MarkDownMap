@@ -11,7 +11,7 @@ async function select(page: Page, title: string) {
   await page.mouse.click(box.x + 12, box.y + box.height / 2);
 }
 
-const nameBox = (page: Page) => page.locator('.mindmap-rename');
+const nameBox = (page: Page) => page.locator('.mindmap-rename .ProseMirror');
 
 async function addAndName(page: Page, key: string, name: string) {
   await page.keyboard.press(key);
@@ -55,10 +55,10 @@ test('Ctrl+Enter puts a parent in between, and one Ctrl+Z takes it back', async 
 
 test('typing on a node replaces its name; Tab while naming goes on with a child', async ({ page }) => {
   await page.keyboard.type('Plan');
-  await expect(nameBox(page)).toHaveValue('Plan');
+  await expect(nameBox(page)).toHaveText('Plan');
   await page.keyboard.press('Tab');
   await waitForNode(page, 'Plan');
-  await expect(nameBox(page)).toHaveValue('새 주제');
+  await expect(nameBox(page)).toHaveText('새 주제');
   await page.keyboard.type('Step');
   await page.keyboard.press('Enter');
   await waitForNode(page, 'Step');
@@ -77,7 +77,7 @@ test('a Korean letter composed on a node goes into its name box whole', async ({
   for (const text of ['ㅎ', '하', '한']) {
     await ime.send('Input.imeSetComposition', { text, selectionStart: 1, selectionEnd: 1 });
   }
-  await expect(nameBox(page)).toHaveValue('한');
+  await expect(nameBox(page)).toHaveText('한');
   await ime.send('Input.insertText', { text: '한' });
   await page.keyboard.press('Enter');
   await waitForNode(page, '한');

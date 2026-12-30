@@ -26,7 +26,9 @@ export interface OutlineNode {
   titleRange: Range | null;
   /** Just the label text inside the title (no `#`, `-` or `[ ]` syntax). null when the label is empty or virtual. */
   labelRange: Range | null;
-  /** The label's parsed content when some of it is bold, coloured… (see markdown/label.ts), else null. */
+  /** The label's parsed content, without the images and style comment that end it. */
+  content: PhrasingContent[];
+  /** The same when some of it is bold, coloured… (see markdown/label.ts), else null. */
   rich: PhrasingContent[] | null;
   /** Images after the label text; the mind map draws them inside the node (PRD M-17). */
   images: NodeImage[];
@@ -166,7 +168,7 @@ function assignIds(node: OutlineNode) {
   });
 }
 
-const NO_LABEL = { labelRange: null, rich: null, images: [], style: null, styleRange: null };
+const NO_LABEL = { labelRange: null, content: [], rich: null, images: [], style: null, styleRange: null };
 
 /** A trailing `<!-- mm:... -->` comment of a label, or null. */
 function styleCommentOf(kids: PhrasingContent[]) {
@@ -202,7 +204,7 @@ function labelParts(markdown: string, kids: PhrasingContent[]) {
     if (end > start) labelRange = [start, end];
   }
   const rich = isFormatted(content) ? content : null;
-  return { labelRange, rich, images, style: comment?.style ?? null, styleRange: comment?.range ?? null };
+  return { labelRange, content, rich, images, style: comment?.style ?? null, styleRange: comment?.range ?? null };
 }
 
 /** One-line label text without markdown syntax, the images at its end or a style comment. */
