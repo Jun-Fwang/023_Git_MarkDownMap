@@ -17,6 +17,7 @@ import Drag from 'simple-mind-map/src/plugins/Drag.js';
 import Select from 'simple-mind-map/src/plugins/Select.js';
 import './svgFastTranslate';
 import { linkId, linksOf, parseLinkId } from '../../core/outline/links';
+import { isPartlyBold, labelHtml } from '../../core/markdown/label';
 import { groupId, groupsOf, parseGroupId, type GroupKind } from '../../core/outline/groups';
 import { dropTargetFromDrag, navigate, stableKeys, type Direction } from '../../core/outline/navigation';
 import {
@@ -185,6 +186,7 @@ function toMindMapData(node: OutlineNode, ctx: DataContext, branch = -1, level =
   return {
     data: {
       text: node.title || (images.length ? '' : '(빈 항목)'),
+      ...(node.rich && node.title ? richLabel(node.rich, node.task) : {}),
       ...(images.length ? { images } : {}),
       ...(node.style?.marks ? { marks: node.style.marks } : {}),
       ...(node.style?.note ? { note: node.style.note } : {}),
@@ -218,6 +220,12 @@ function toMindMapData(node: OutlineNode, ctx: DataContext, branch = -1, level =
     }),
   };
 }
+
+/** The label as it looks in Preview; `partBold`: bold words stand out among others. */
+const richLabel = (rich: NonNullable<OutlineNode['rich']>, task: boolean | null) => ({
+  html: (task === null ? '' : task ? '☑ ' : '☐ ') + labelHtml(rich),
+  ...(isPartlyBold(rich) ? { partBold: true } : {}),
+});
 
 /** How many first-level nodes go right of the root: about half, without splitting a group. */
 function sideSplit(root: OutlineNode): number {
@@ -2395,16 +2403,28 @@ function createNodeContent(node: MindMapNodeInstance, actions: NodeActions): HTM
   const bold = !!node.getData('bold');
   const level = isRoot ? 'root' : node.getData('level') === 1 ? 'second' : '';
   const summary = parseGroupId(String(node.getData('uid'))) ? 'summary' : '';
-  wrap.className = ['mm-node', level, summary, bold ? 'bold' : ''].filter(Boolean).join(' ');
-  if (node.getData('colored')) wrap.style.color = ON_COLOR_TEXT;
+  const partBold = !bold && !!node.getData('partBold');
+  const colored = !!node.getData('colored');
+  wrap.className = [
+    'mm-node',
+    level,
+    summary,
+    bold ? 'bold' : '',
+    partBold ? 'part-bold' : '',
+    colored ? 'colored' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  if (colored) wrap.style.color = ON_COLOR_TEXT;
   const uid = String(node.getData('uid'));
   const text = String(node.getData('text'));
+  const html = node.getData('html') as string | undefined;
   const images = (node.getData('images') as ShownImage[] | undefined) ?? [];
   const sizes = images.map((i) => `${i.width}x${i.height}`).join();
   const marks = (node.getData('marks') as string[] | undefined) ?? [];
   const note = node.getData('note') as string | undefined;
   const extras = `${marks.length}${note ? 'n' : ''}`;
-  wrap.dataset.measureKey = `${level || summary}|${bold ? 'b' : ''}|${sizes}|${extras}|${text}`;
+  wrap.dataset.measureKey = `${level || summary}|${bold ? 'b' : ''}|${sizes}|${extras}|${html ? `<${html}` : text}`;
   let row = wrap;
   if (images.length) {
     wrap.classList.add('with-image');
@@ -2413,7 +2433,9 @@ function createNodeContent(node: MindMapNodeInstance, actions: NodeActions): HTM
     wrap.append(...images.map((i) => createImage(i, uid, actions)), row);
   }
   const label = document.createElement('span');
-  label.textContent = text;
+  if (html)
+    label.innerHTML = html; // from labelHtml: no HTML of the document
+  else label.textContent = text;
   row.append(...marks.map(createMark));
   if (text) row.appendChild(label);
   if (note) {

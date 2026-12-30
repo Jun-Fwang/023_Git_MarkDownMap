@@ -37,7 +37,6 @@
     "mdast-util-gfm": "^3.1.0",
     "mdast-util-to-hast": "^13.2.1",
     "mdast-util-to-markdown": "^2.2.3",
-    "mdast-util-to-string": "^4.0.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "rehype-stringify": "^10.0.1",

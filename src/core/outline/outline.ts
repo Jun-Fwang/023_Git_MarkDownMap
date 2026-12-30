@@ -1,5 +1,5 @@
 import type { Heading, List, ListItem, Node, PhrasingContent, RootContent } from 'mdast';
-import { toString } from 'mdast-util-to-string';
+import { isFormatted, labelText } from '../markdown/label';
 import { parseMarkdown } from '../markdown/parse';
 import { parseStyleComment, type NodeStyle } from './nodeStyle';
 
@@ -26,6 +26,8 @@ export interface OutlineNode {
   titleRange: Range | null;
   /** Just the label text inside the title (no `#`, `-` or `[ ]` syntax). null when the label is empty or virtual. */
   labelRange: Range | null;
+  /** The label's parsed content when some of it is bold, coloured… (see markdown/label.ts), else null. */
+  rich: PhrasingContent[] | null;
   /** Images after the label text; the mind map draws them inside the node (PRD M-17). */
   images: NodeImage[];
   /** Mind-map style from an `<!-- mm:... -->` comment at the end of the label (PRD D-9), else null. */
@@ -164,7 +166,7 @@ function assignIds(node: OutlineNode) {
   });
 }
 
-const NO_LABEL = { labelRange: null, images: [], style: null, styleRange: null };
+const NO_LABEL = { labelRange: null, rich: null, images: [], style: null, styleRange: null };
 
 /** A trailing `<!-- mm:... -->` comment of a label, or null. */
 function styleCommentOf(kids: PhrasingContent[]) {
@@ -199,16 +201,13 @@ function labelParts(markdown: string, kids: PhrasingContent[]) {
     while (end > start && /\s/.test(markdown[end - 1])) end--;
     if (end > start) labelRange = [start, end];
   }
-  return { labelRange, images, style: comment?.style ?? null, styleRange: comment?.range ?? null };
+  const rich = isFormatted(content) ? content : null;
+  return { labelRange, rich, images, style: comment?.style ?? null, styleRange: comment?.range ?? null };
 }
 
 /** One-line label text without markdown syntax, the images at its end or a style comment. */
 function inlineTitle(kids: PhrasingContent[]): string {
-  return oneLine(
-    splitLabel(kids)
-      .content.map((k) => toString(k))
-      .join(''),
-  );
+  return oneLine(labelText(splitLabel(kids).content));
 }
 
 function headingTitle(heading: Heading): string {

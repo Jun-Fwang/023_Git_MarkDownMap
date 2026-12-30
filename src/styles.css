@@ -978,6 +978,31 @@ kbd {
   font-weight: 700;
 }
 
+/* Headings are bold as they are: bold words in them stand out from thinner ones (PRD M-21). */
+.mm-node.part-bold {
+  font-weight: 400;
+}
+
+.mm-node strong {
+  font-weight: 700;
+}
+
+.mm-node code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.92em;
+}
+
+/* Coloured words on a filled node: on white, or blue on blue could not be read. No room taken. */
+.mindmap:not([data-mm-theme='minimal']) .mm-node.root:not(.colored) span[style],
+.mindmap[data-mm-theme='vivid'] .mm-node.second:not(.colored) span[style] {
+  border-radius: 2px;
+  background: #fff;
+  box-shadow: 0 0 0 2px #fff;
+}
+
 .mindmap[data-mm-theme='colorful'] .mm-node.root {
   color: var(--bg);
 }

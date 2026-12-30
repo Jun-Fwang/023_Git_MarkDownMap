@@ -42,6 +42,9 @@ export function colorOfTag(tag: string): TextColor | null {
   return m ? (m[1].toLowerCase() as TextColor) : null;
 }
 
+/** Whether raw HTML is the start or end of a colour span. */
+export const isColorTag = (tag: string) => !!colorOfTag(tag) || CLOSE.test(tag.trim());
+
 /**
  * Raw HTML handler for rendering: a bare `<br>` (lineBreak.ts), and a colour span's opening
  * or closing tag as a marker element, which rehypeTextColor pairs up. Other HTML is dropped.
