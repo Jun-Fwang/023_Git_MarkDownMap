@@ -1789,6 +1789,9 @@ kbd {
   padding: 4px 10px;
   font-size: 15px;
   line-height: 1.7;
+  /* Not ProseMirror's break-spaces: there the space at a line's end takes room, so a line
+     could break one word earlier than in the preview. */
+  white-space: pre-wrap;
 }
 
 /*
@@ -1877,7 +1880,7 @@ kbd {
   flex: none;
   justify-content: flex-start;
   padding-left: calc(2em - 1.3em);
-  color: var(--fg);
+  color: inherit; /* as the text beside it, also in a quote */
 }
 
 .block-editor .milkdown .milkdown-list-item-block li .label-wrapper .label {
@@ -1898,6 +1901,84 @@ kbd {
 .block-editor .milkdown .milkdown-list-item-block ul,
 .block-editor .milkdown .milkdown-list-item-block ol {
   margin-bottom: 0;
+}
+
+/*
+ * Bullets are the browser's own, as in the preview: same colour, place and shape (• ◦ ▪ by
+ * depth). The label is an empty list item at the left edge of the text; Crepe's grey icon
+ * is hidden.
+ */
+.block-editor .milkdown .milkdown-list-item-block li .label-wrapper:has(> .label.bullet) {
+  padding-left: 2em;
+}
+
+.block-editor .milkdown .milkdown-list-item-block li .label-wrapper .label.bullet {
+  display: list-item;
+  width: 0;
+  line-height: 1.7;
+  list-style: disc outside;
+}
+
+.block-editor .milkdown :is(ul, ol) ul > .milkdown-list-item-block > li > .label-wrapper .label.bullet {
+  list-style-type: circle;
+}
+
+.block-editor .milkdown :is(ul, ol) :is(ul, ol) ul > .milkdown-list-item-block > li > .label-wrapper .label.bullet {
+  list-style-type: square;
+}
+
+.block-editor .milkdown .milkdown-list-item-block li .label-wrapper .label:is(.bullet, .checked, .unchecked) svg {
+  display: none;
+}
+
+/*
+ * Checkboxes (`- [ ]`, `- [x]`) of the Preview: the same clear box in the bullet's column
+ * whether the section is being read or edited, with the text where a bullet's text is.
+ */
+.preview-sub .contains-task-list {
+  padding-left: 2em;
+  list-style: revert;
+}
+
+.preview-sub .task-list-item {
+  list-style: none;
+}
+
+.preview-sub .task-list-item input,
+.block-editor .milkdown .milkdown-list-item-block li .label-wrapper .label:is(.checked, .unchecked)::before {
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  border: 1.5px solid color-mix(in srgb, var(--fg) 75%, var(--bg));
+  border-radius: 3px;
+  background: var(--bg) center / 11px no-repeat;
+}
+
+.preview-sub .task-list-item input {
+  /* Out of the line, so that the space after it takes no room. */
+  position: absolute;
+  margin: calc((1.7 * 15px - 15px) / 2) 0 0 -22px;
+  appearance: none;
+}
+
+.block-editor .milkdown .milkdown-list-item-block li .label-wrapper:has(> .label:is(.checked, .unchecked)) {
+  padding-left: calc(2em - 22px);
+}
+
+.block-editor .milkdown .milkdown-list-item-block li .label-wrapper .label:is(.checked, .unchecked) {
+  display: flex;
+  align-items: center;
+}
+
+.block-editor .milkdown .milkdown-list-item-block li .label-wrapper .label:is(.checked, .unchecked)::before {
+  content: '';
+}
+
+.preview-sub .task-list-item input:checked,
+.block-editor .milkdown .milkdown-list-item-block li .label-wrapper .label.checked::before {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.4 4.8 9.2 10 3.4' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 /* Numbers end where the preview's do: right before the text, a space apart (the marker "1. "). */

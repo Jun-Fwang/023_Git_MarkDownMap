@@ -131,6 +131,28 @@ describe('sectionEdit', () => {
     expect(apply(md, sectionEdit(md, 0, md.length - 1, ini, fin2))).toBe(md.replace('> 안', '> 안 고침'));
   });
 
+  it('keeps the spacing of the file around an edited block', () => {
+    const md = '## 1. 가\n- [ ] 하나\n- 둘\n\n\n## 나\n글\n\n---\n## 다\n- 셋\n';
+    const ini = '## 1. 가\n\n- [ ] 하나\n- 둘\n\n## 나\n\n글\n\n---\n\n## 다\n\n- 셋\n';
+    const edit = (a: string, b: string) => apply(md, sectionEdit(md, 0, md.length - 1, ini, ini.replace(a, b)));
+    for (const [a, b] of [
+      ['[ ] 하나', '[x] 하나'],
+      ['## 1. 가', '## 1. 가나'],
+      ['## 나', '### 나'],
+      ['글', '글자'],
+      ['셋', '넷'],
+    ])
+      expect(edit(a, b)).toBe(md.replace(a, b));
+  });
+
+  it('puts a blank line where the edited block would join its neighbour', () => {
+    // As it was, `---` right under the text would make that a heading.
+    const out = apply('# 가\n---\n', sectionEdit('# 가\n---\n', 0, 7, '# 가\n\n---\n', '가\n\n---\n'));
+    expect(out).toBe('가\n\n---\n');
+    const md = '글\n- 하나\n';
+    expect(apply(md, sectionEdit(md, 0, md.length - 1, '글\n\n- 하나\n', '글\n\n1. 하나\n'))).toBe('글\n\n1. 하나\n');
+  });
+
   it('unescapes only callout markers at the start of a quote', () => {
     expect(unescapeCalloutMarkers('> \\[!tip] a\n> > \\[!note]\n\\[!not] quote')).toBe(
       '> [!tip] a\n> > [!note]\n\\[!not] quote',

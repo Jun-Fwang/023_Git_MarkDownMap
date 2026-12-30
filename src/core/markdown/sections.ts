@@ -106,11 +106,11 @@ export function splitSections(
 }
 
 /** Top-level blocks of a markdown text, as source slices with their offsets. */
-function topBlocks(markdown: string): { from: number; to: number; text: string }[] {
+function topBlocks(markdown: string): { type: string; from: number; to: number; text: string }[] {
   return parseMarkdown(markdown).children.flatMap((n) => {
     const from = n.position?.start.offset;
     const to = n.position?.end.offset;
-    return from === undefined || to === undefined ? [] : [{ from, to, text: markdown.slice(from, to) }];
+    return from === undefined || to === undefined ? [] : [{ type: n.type, from, to, text: markdown.slice(from, to) }];
   });
 }
 
@@ -188,14 +188,21 @@ export function sectionEdit(source: string, from: number, to: number, initial: s
       if (hi - lo === k - j) for (let t = 0; t < k - j; t++) pair[j + t] = lo + t;
       j = k;
     }
+    /** What was between two neighbours in the file, when they may still stand that way; else null. */
+    const gapInFile = (j: number): string | null => {
+      const [a, b] = [j - 1, j].map((k) => (keep[k] >= 0 ? keep[k] : pair[k]));
+      if (a < 0 || b !== a + 1) return null;
+      const gap = original.slice(orig[a].to, orig[b].from);
+      if (keep[j - 1] >= 0 && keep[j] >= 0) return gap;
+      if (next[j - 1].type !== orig[a].type || next[j].type !== orig[b].type) return null;
+      // Without a blank line, a changed block after anything but a heading could join it.
+      return orig[a].type === 'heading' || /\n[ \t]*\r?\n/.test(gap) ? gap : null;
+    };
     let out = '';
     for (let j = 0; j < m; j++) {
       const i = keep[j];
       if (j > 0) {
-        const prev = keep[j - 1];
-        // Two blocks that were neighbors in the file keep what was between them.
-        if (i >= 0 && prev === i - 1) out += original.slice(orig[prev].to, orig[i].from);
-        else out += final.slice(next[j - 1].to, next[j].from).includes('\n\n') ? '\n\n' : '\n';
+        out += gapInFile(j) ?? (final.slice(next[j - 1].to, next[j].from).includes('\n\n') ? '\n\n' : '\n');
       }
       const p = pair[j];
       out +=
