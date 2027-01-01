@@ -36,6 +36,11 @@ sha1 = "0.10"
 base64 = "0.23"
 trash = "5"
 
+# Saving as PDF (src/pdf.rs): the versions tauri itself uses.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

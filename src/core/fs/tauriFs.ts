@@ -80,6 +80,19 @@ export const tauriFs: FileSystem = {
     return picked;
   },
 
+  async pickPdfPath(defaultName, defaultDir) {
+    const picked = await save({
+      title: 'PDF로 저장',
+      defaultPath: defaultDir ? joinPath(defaultDir, defaultName) : defaultName,
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    return picked;
+  },
+
+  async writePdf(path) {
+    await invoke('save_pdf', { path });
+  },
+
   parentFolder(path) {
     return invoke<string | null>('allow_parent_folder', { path });
   },

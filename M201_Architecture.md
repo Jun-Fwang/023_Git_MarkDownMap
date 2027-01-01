@@ -23,7 +23,7 @@
 ├── README.md, M201~M206 문서, S301_Environment_Setup.md, docs/
 ├── MarkDownMap_Run.bat / MarkDownMap_Install.bat   # 릴리스에서 실행 파일/설치 파일 받기 (scripts/install.ps1)
 ├── .github/workflows/  # ci.yml(테스트), release.yml(태그 푸시 → 설치 파일·latest.json 릴리스)
-├── src-tauri/          # Tauri(Rust): 창, 파일 입출력·자동 업데이트 플러그인, GitHub 로그인·요청·노트 폴더(src/github.rs, PRD C-24), 권한(capabilities/default.json)
+├── src-tauri/          # Tauri(Rust): 창, 파일 입출력·자동 업데이트 플러그인, GitHub 로그인·요청·노트 폴더(src/github.rs, PRD C-24), PDF 저장(src/pdf.rs, PRD C-26), 권한(capabilities/default.json)
 ├── e2e/                # Playwright 시나리오
 └── src/
     ├── main.tsx, App.tsx        # 앱 시작, 탐색기 표시·테마 설정, Ctrl+E, 화면 확대·축소(Ctrl +/-/0, Ctrl+휠)
@@ -39,6 +39,7 @@
     │   ├── localImages.ts       # md 옆 사진을 디스크에서 읽어 보여 주기 (PRD P-16)
     │   ├── ConflictDialog.tsx   # 양쪽에서 고친 줄을 나란히 보고 고르는 창 (PRD C-22)
     │   ├── useGithub.ts, GithubDialog.tsx, githubText.ts # GitHub 메뉴·상태, 로그인 창, 오류 문구 (PRD C-24)
+    │   ├── printPage.ts         # 인쇄할 때만 보이는 문서 쪽(.print-page) 만들기, 모양은 styles.css 의 @media print (PRD C-26)
     │   ├── outsideChanges.ts    # 열린 파일이 밖에서 바뀌었는지 확인하는 때 (PRD C-21)
     │   ├── updater.ts           # 시작 후 또는 도움말 메뉴에서 새 버전 확인 → 업데이트 묻기 (PRD C-14, C-23)
     │   ├── platform.ts, theme.ts, dom.ts

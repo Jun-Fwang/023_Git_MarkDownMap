@@ -90,6 +90,12 @@ export function createMemoryFs(rootName: string, tree: MemoryTree): FileSystem {
       setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
       return defaultName;
     },
+    async pickPdfPath(defaultName) {
+      return defaultName;
+    },
+    async writePdf() {
+      window.print();
+    },
     async parentFolder(path) {
       const parent = path.replace(/\/[^/]*$/, '');
       return parent && parent !== path && lookup(parent) !== undefined ? parent : null;

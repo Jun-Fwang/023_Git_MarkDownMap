@@ -39,6 +39,10 @@ export interface FileSystem {
    * when cancelled.
    */
   exportPng(defaultName: string, defaultDir: string | null, bytes: Uint8Array): Promise<string | null>;
+  /** Asks where to save the document as PDF; null when cancelled. */
+  pickPdfPath(defaultName: string, defaultDir: string | null): Promise<string | null>;
+  /** Prints the window to this file, just picked (the browser demo opens its print dialog). */
+  writePdf(path: string): Promise<void>;
   /**
    * The folder above an open folder, made readable (explorer "up" button);
    * null at the top (drive root).

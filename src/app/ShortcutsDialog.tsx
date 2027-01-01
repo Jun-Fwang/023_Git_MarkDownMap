@@ -11,6 +11,7 @@ const GROUPS: Group[] = [
       ['Ctrl+O', '열기'],
       ['Ctrl+S', '저장'],
       ['Ctrl+Shift+S', '다른 이름으로 저장'],
+      ['Ctrl+P', '인쇄'],
       ['Ctrl+W', '탭 닫기'],
       ['Ctrl+Tab · Ctrl+Shift+Tab', '다음 · 이전 탭'],
       ['Ctrl+\\', '화면 분할'],

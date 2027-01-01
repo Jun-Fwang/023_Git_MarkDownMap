@@ -2113,6 +2113,8 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "trash",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]

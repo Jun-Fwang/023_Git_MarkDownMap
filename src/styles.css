@@ -1,4 +1,5 @@
-:root {
+:root,
+.print-page {
   --bg: #ffffff;
   --bg-soft: #f6f7f9;
   --fg: #1f2328;
@@ -3078,4 +3079,66 @@ body.resizing-columns {
   font-family: var(--font-mono);
   font-size: 12px;
   opacity: 0.8;
+}
+
+/* On paper (PRD C-26): only the page of src/app/printPage.ts, in the light colours. */
+.print-page {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 0.7in;
+  }
+
+  html,
+  body {
+    height: auto;
+    background: #fff;
+    /* Also what the margins of the paper are painted with. */
+    color-scheme: light !important;
+  }
+
+  body > :not(.print-page) {
+    display: none !important;
+  }
+
+  .print-page {
+    display: block;
+    color: var(--fg);
+    font-size: 11pt;
+    line-height: 1.6;
+    overflow-wrap: break-word;
+    print-color-adjust: exact;
+  }
+
+  /* Only these, or a narrow column would break its numbers and words too. */
+  .print-page .long-word {
+    overflow-wrap: anywhere;
+  }
+
+  .print-page :is(h1, h2, h3, h4, h5, h6) {
+    break-after: avoid;
+    break-inside: avoid;
+  }
+
+  .print-page :is(tr, img, .callout-icon) {
+    break-inside: avoid;
+  }
+
+  .print-page :is(p, li) {
+    orphans: 2;
+    widows: 2;
+  }
+
+  /* Nothing scrolls on paper: long lines wrap. */
+  .print-page pre {
+    overflow: visible;
+    white-space: pre-wrap;
+  }
+
+  .print-page img {
+    max-height: 9.5in;
+  }
 }

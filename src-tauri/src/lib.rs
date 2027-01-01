@@ -1,4 +1,5 @@
 mod github;
+mod pdf;
 
 use percent_encoding::percent_decode_str;
 use std::fs::OpenOptions;
@@ -134,7 +135,8 @@ pub fn run() {
             github::notes_receive,
             github::notes_write,
             github::notes_trash,
-            github::notes_send
+            github::notes_send,
+            pdf::save_pdf
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

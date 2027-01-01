@@ -7,6 +7,7 @@ import { readSettled, type OnDisk } from '../core/fs/outside';
 import { splitLineEndings, withLineEndings, type LineEnding } from '../core/fs/lineEndings';
 import { Explorer } from './explorer/Explorer';
 import { ImageBaseContext } from './localImages';
+import { withPrintPage } from './printPage';
 import { imageType } from '../core/markdown/images';
 import { dropImagesAt, fromPath, imageFiles } from './modes/imageDrop';
 import { SidebarResizer } from './explorer/SidebarResizer';
@@ -916,6 +917,36 @@ export function Workspace({
     if (doc?.status === 'ok') await saveDoc(doc, true);
   }, [doc, saveDoc, flushModeEdits]);
 
+  /** One at a time: a second page would be printed with the first. */
+  const printing = useRef(false);
+  /** Prints the document as Preview shows it, whatever the mode: to a picked PDF file, or a printer (PRD C-26). */
+  const print = async (toPdf: boolean) => {
+    flushModeEdits();
+    if (doc?.status !== 'ok' || printing.current) return;
+    printing.current = true;
+    const title = stripExt(docName(doc));
+    const page = {
+      text: editors.current.get(doc.id)?.getText() ?? doc.text,
+      title,
+      base: { docPath: doc.path, rootPath },
+    };
+    try {
+      if (!toPdf) {
+        await withPrintPage(page, () => window.print());
+        return;
+      }
+      const target = await fileSystem.pickPdfPath(`${title}.pdf`, doc.path ? parentDir(doc.path) : rootPath);
+      if (!target) return;
+      setNotice('PDF를 만드는 중…');
+      await withPrintPage(page, () => fileSystem.writePdf(target));
+      setNotice(`PDF로 저장했습니다: ${target}`);
+    } catch (err) {
+      setNotice(`${toPdf ? 'PDF로 저장하지' : '인쇄하지'} 못했습니다: ${String(err)}`);
+    } finally {
+      printing.current = false;
+    }
+  };
+
   const save = useCallback(async () => {
     flushModeEdits();
     if (doc?.status === 'ok') await saveDoc(doc);
@@ -947,9 +978,20 @@ export function Workspace({
   }, [restored, session, activePath]);
 
   // Keyboard handlers and the start-up restore read the latest actions through a ref.
-  const actions = useRef({ newFile, openFileDialog, closeTab, cycleTab, split, changeMode, save, saveAs, restore });
+  const actions = useRef({
+    newFile,
+    openFileDialog,
+    closeTab,
+    cycleTab,
+    split,
+    changeMode,
+    save,
+    saveAs,
+    print,
+    restore,
+  });
   useEffect(() => {
-    actions.current = { newFile, openFileDialog, closeTab, cycleTab, split, changeMode, save, saveAs, restore };
+    actions.current = { newFile, openFileDialog, closeTab, cycleTab, split, changeMode, save, saveAs, print, restore };
   });
   async function restore() {
     const folder = recall(LAST_FOLDER_KEY);
@@ -1055,6 +1097,8 @@ export function Workspace({
       const active = pane.active;
       let command: (() => unknown) | null = null;
       if (key === 's') command = e.shiftKey ? a.saveAs : a.save;
+      else if (key === 'p')
+        command = () => a.print(false); // never the browser's own, which prints the window
       else if ((key === 'n' || key === 't') && !e.shiftKey) command = a.newFile;
       else if (key === 'o' && !e.shiftKey) command = a.openFileDialog;
       else if (key === 'w' && !e.shiftKey && active !== null) command = () => a.closeTab(pane.id, active);
@@ -1127,6 +1171,9 @@ export function Workspace({
         null,
         { label: '저장', shortcut: 'Ctrl+S', run: save, disabled: doc?.status !== 'ok' },
         { label: '다른 이름으로 저장…', shortcut: 'Ctrl+Shift+S', run: saveAs, disabled: doc?.status !== 'ok' },
+        null,
+        { label: 'PDF로 저장…', run: () => print(true), disabled: doc?.status !== 'ok' },
+        { label: '인쇄…', shortcut: 'Ctrl+P', run: () => print(false), disabled: doc?.status !== 'ok' },
         null,
         {
           label: '탭 닫기',
