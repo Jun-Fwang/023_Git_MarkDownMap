@@ -3,12 +3,22 @@ import {
   Annotation,
   EditorSelection,
   EditorState,
+  StateEffect,
+  StateField,
   Transaction,
   type ChangeSet,
   type Extension,
 } from '@codemirror/state';
 import { EditorView as CMView, drawSelection, highlightActiveLine, keymap } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands';
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  invertedEffects,
+  redo,
+  undo,
+} from '@codemirror/commands';
 import type { TextEdit } from '../../core/treeOps/treeOps';
 import { toggleBold } from '../../core/markdown/bold';
 import { applyTextColor, type TextColor } from '../../core/markdown/textColor';
@@ -28,6 +38,10 @@ export interface EditorHandle {
   getText(): string;
   /** Applies a change as one undo step. */
   applyEdit(edit: TextEdit): void;
+  /** Applies what another program changed in the file (PRD C-21), also as one undo step. */
+  applyOutside(edits: TextEdit[]): void;
+  /** How many of those are in the text now: Ctrl+Z takes one back, Ctrl+Y puts it in again. */
+  outsideCount(): number;
   undo(): void;
   redo(): void;
   /** Opens the find / replace panel (Ctrl+F) and focuses it. */
@@ -52,6 +66,16 @@ export interface EditorHandle {
 
 /** Marks a change copied between a document's editor and its mirror (so it is not copied back). */
 const synced = Annotation.define<boolean>();
+
+/** Changes from outside the app that are in the text; undoing one counts back. */
+const outsideStep = StateEffect.define<number>();
+const outsideSteps = StateField.define<number>({
+  create: () => 0,
+  update: (n, tr) => tr.effects.reduce((sum, e) => (e.is(outsideStep) ? sum + e.value : sum), n),
+});
+const undoOutsideSteps = invertedEffects.of((tr) =>
+  tr.effects.flatMap((e) => (e.is(outsideStep) ? [outsideStep.of(-e.value)] : [])),
+);
 
 /**
  * Above this size, copying the whole text out of the editor on every keystroke
@@ -108,6 +132,10 @@ export function EditorView({ initialText, onChange, hidden, active = true, style
         if (!view) return;
         view.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, userEvent: 'input.mode' });
       },
+      applyOutside: (edits) => {
+        viewRef.current?.dispatch({ changes: edits, effects: outsideStep.of(1), userEvent: 'input.outside' });
+      },
+      outsideCount: () => viewRef.current?.state.field(outsideSteps) ?? 0,
       applyChanges: (changes, userEvent) => {
         viewRef.current?.dispatch({
           changes,
@@ -152,6 +180,8 @@ export function EditorView({ initialText, onChange, hidden, active = true, style
         doc: initialText,
         extensions: [
           history(),
+          outsideSteps,
+          undoOutsideSteps,
           keymap.of(historyKeymap),
           sharedExtensions(),
           CMView.updateListener.of((update) => {
@@ -232,6 +262,8 @@ export function MirrorEditor({ source, active = false, initialAnchor, onLeave, h
     () => ({
       getText: () => source.getText(),
       applyEdit: (edit) => source.applyEdit(edit),
+      applyOutside: (edits) => source.applyOutside(edits),
+      outsideCount: () => source.outsideCount(),
       applyChanges: (changes, userEvent) => source.applyChanges(changes, userEvent),
       undo: () => source.undo(),
       redo: () => source.redo(),

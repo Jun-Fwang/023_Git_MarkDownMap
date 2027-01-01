@@ -29,7 +29,7 @@ describe('readSettled', () => {
 
   it('reads a changed file with its line endings', async () => {
     const { fs } = open('새 글\r\n둘\r\n');
-    expect(await readSettled(fs, '/r/a.md', '옛 글', 1)).toEqual({ text: '새 글\n둘\n', eol: '\r\n' });
+    expect(await readSettled(fs, '/r/a.md', '옛 글', 1)).toEqual({ text: '새 글\n둘\n', eol: '\r\n', bom: false });
   });
 
   it('is null while the file is being written', async () => {

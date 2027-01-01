@@ -50,21 +50,15 @@ export async function askUnsaved(fileName: string): Promise<UnsavedChoice> {
   return 'cancel';
 }
 
-export type OutsideChoice = 'mine' | 'theirs' | 'cancel';
-
-/**
- * Asks before saving over a file that another program changed (PRD C-21).
- * The browser demo only has a two-button confirm, so it offers mine / cancel.
- */
-export async function askOverwrite(fileName: string): Promise<OutsideChoice> {
-  const changed = `'${fileName}' 파일이 밖에서 바뀌었습니다.`;
-  if (!isDesktop) return window.confirm(`${changed}\n내 내용으로 덮어쓸까요?`) ? 'mine' : 'cancel';
-  const text = `${changed}\n내 내용으로 저장하면 밖에서 바꾼 내용이 파일에서 사라집니다.`;
-  const labels = { yes: '내 내용으로 저장', no: '바깥 내용 불러오기', cancel: '취소' };
+/** Asks before saving a text that Ctrl+Z took another program's changes out of (PRD C-22). */
+export async function askWithoutOutside(fileName: string): Promise<boolean> {
+  const text =
+    `'${fileName}' 에서 바깥 수정을 Ctrl+Z로 되돌린 상태입니다.\n` +
+    '이대로 저장하면 파일에서도 그 수정이 사라집니다. 저장할까요?';
+  if (!isDesktop) return window.confirm(text);
+  const labels = { ok: '이대로 저장', cancel: '취소' };
   const result = await message(text, { title: 'MarkDownMap', kind: 'warning', buttons: labels });
-  if (result === labels.yes || result === 'Yes') return 'mine';
-  if (result === labels.no || result === 'No') return 'theirs';
-  return 'cancel';
+  return result === labels.ok || result === 'Ok';
 }
 
 export function setWindowTitle(title: string) {

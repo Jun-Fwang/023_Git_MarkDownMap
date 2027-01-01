@@ -11,7 +11,10 @@ describe('line endings', () => {
   });
 
   it('keeps \\n files as they are', () => {
-    expect(splitLineEndings('a\nb\n')).toEqual({ text: 'a\nb\n', eol: '\n' });
+    expect(splitLineEndings('a\nb\n')).toEqual({ text: 'a\nb\n', eol: '\n', bom: false });
+    const marked = splitLineEndings('\uFEFF# a\r\n');
+    expect(marked).toEqual({ text: '# a\n', eol: '\r\n', bom: true });
+    expect(withLineEndings(marked.text, marked.eol, marked.bom)).toBe('\uFEFF# a\r\n');
     expect(withLineEndings('a\nb\n', '\n')).toBe('a\nb\n');
   });
 

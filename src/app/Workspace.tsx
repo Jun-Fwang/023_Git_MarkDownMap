@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { baseName, fileSystem, isDesktop } from '../core/fs';
 import { classifyDropped } from '../core/fs/drop';
-import { readSettled, replaceEdit, type OnDisk } from '../core/fs/outside';
+import { conflictsIn, joinChunks, lineEdits, mergeDocs, type Chunk } from '../core/merge/merge';
+import { ConflictDialog } from './ConflictDialog';
+import { readSettled, type OnDisk } from '../core/fs/outside';
 import { splitLineEndings, withLineEndings, type LineEnding } from '../core/fs/lineEndings';
 import { Explorer } from './explorer/Explorer';
 import { ImageBaseContext } from './localImages';
@@ -24,7 +26,7 @@ import { MODES, modeLabel, type Mode } from './modes/modes';
 import { ModeSwitch } from './ModeSwitch';
 import type { TextEdit } from '../core/treeOps/treeOps';
 import { useOutsideChecks } from './outsideChanges';
-import { askOverwrite, askUnsaved, guardWindowClose, listenFileDrop, setWindowTitle } from './platform';
+import { askUnsaved, askWithoutOutside, guardWindowClose, listenFileDrop, setWindowTitle } from './platform';
 import { checkForUpdate } from './updater';
 
 const IMAGE_DROP_HINT = '사진은 MindMap 모드에서 노드 위에 놓으면 들어갑니다';
@@ -41,9 +43,13 @@ type Doc = { id: number; path: string | null; untitled?: string } & (
   | { status: 'error'; message: string }
   /**
    * `text` and `savedText` have `\n` line endings; `eol` is the file's own, used when writing it.
-   * `outside`: what another program made of the file, until the user chooses (PRD C-21).
+   * So is `bom`. `outside`: what another program made of the file, while it is not merged:
+   * the user has to choose first, or (`waiting`) finish an edit (PRD C-21, C-22).
    */
-  | { status: 'ok'; text: string; savedText: string; eol?: LineEnding; saveError?: string; outside?: OnDisk }
+  | ({ status: 'ok'; text: string; savedText: string; eol?: LineEnding; bom?: boolean; saveError?: string } & {
+      outside?: OnDisk;
+      waiting?: boolean;
+    })
 );
 
 /** One side of the window (PRD C-11, C-12): its tabs, the one shown, and its mode. */
@@ -405,8 +411,8 @@ export function Workspace({
     void (async () => {
       let loaded: Doc;
       try {
-        const { text, eol } = splitLineEndings(await fileSystem.readTextFile(path));
-        loaded = { id, path, status: 'ok', text, savedText: text, eol };
+        const { text, eol, bom } = splitLineEndings(await fileSystem.readTextFile(path));
+        loaded = { id, path, status: 'ok', text, savedText: text, eol, bom };
       } catch (err) {
         loaded = { id, path, status: 'error', message: String(err) };
       }
@@ -488,6 +494,7 @@ export function Workspace({
     updateDocs(docsRef.current.filter((d) => d.id !== docId));
     mindMapStates.current.delete(docId);
     stamps.current.delete(docId);
+    outsideIn.current.delete(docId);
     editorRefs.current.delete(docId);
     for (const key of [...anchors.current.keys()]) if (key.endsWith(`:${docId}`)) anchors.current.delete(key);
   };
@@ -651,7 +658,8 @@ export function Workspace({
     async (id: number, target: string, text: string) => {
       try {
         const d = docsRef.current.find((doc) => doc.id === id);
-        await fileSystem.writeTextFile(target, withLineEndings(text, (d?.status === 'ok' && d.eol) || '\n'));
+        const format = d?.status === 'ok' ? d : undefined;
+        await fileSystem.writeTextFile(target, withLineEndings(text, format?.eol ?? '\n', format?.bom));
         patchDoc(id, { path: target, savedText: text, saveError: undefined, outside: undefined });
         return true;
       } catch (err) {
@@ -670,22 +678,74 @@ export function Workspace({
   /** Saves going on, per document: the next one waits, and the file is not looked at. */
   const saves = useRef(new Map<number, Promise<unknown>>());
 
-  /** Puts the text from outside in the editor, as one undo step. */
-  const takeOutside = useCallback(
-    (id: number, disk: OnDisk) => {
+  /** Per document: how many changes from outside its text should hold (fewer: Ctrl+Z took one out). */
+  const outsideIn = useRef(new Map<number, number>());
+  /** Does one thing with a document's file at a time (a save, a merge the user is asked about). */
+  const inTurn = useCallback((id: number, job: () => Promise<boolean>): Promise<boolean> => {
+    const before = saves.current.get(id) ?? Promise.resolve();
+    const run = before.catch(() => {}).then(job);
+    saves.current.set(id, run);
+    return run.finally(() => {
+      if (saves.current.get(id) === run) saves.current.delete(id);
+    });
+  }, []);
+
+  /** Makes `text` (the file's own, or merged with it) the document's; from here on it is compared with `disk`. */
+  const absorb = useCallback(
+    (id: number, disk: OnDisk, text: string) => {
       const editor = editors.current.get(id);
       if (disk.gone || !editor) return;
-      const now = editor.getText();
-      if (now !== disk.text) editor.applyEdit(replaceEdit(now, disk.text));
+      const edits = lineEdits(editor.getText(), text);
+      if (edits.length) editor.applyOutside(edits);
       editor.flushChange();
-      patchDoc(id, { savedText: disk.text, eol: disk.eol, outside: undefined, saveError: undefined });
+      outsideIn.current.set(id, editor.outsideCount());
+      const { eol, bom } = disk;
+      patchDoc(id, { savedText: disk.text, eol, bom, outside: undefined, waiting: false, saveError: undefined });
     },
     [patchDoc],
   );
-  /** Keeps the text here; the file as it is now is what it is compared with from here on. */
-  const keepMine = (id: number, disk: OnDisk) => {
-    if (!disk.gone) patchDoc(id, { savedText: disk.text, eol: disk.eol, outside: undefined });
-  };
+
+  /** The question about lines changed on both sides, and its answer. */
+  const [conflict, setConflict] = useState<{
+    name: string;
+    chunks: Chunk[];
+    done: (text: string | null) => void;
+  } | null>(null);
+  const openConflict = useRef<((text: string | null) => void) | null>(null);
+  const askConflicts = useCallback((name: string, chunks: Chunk[]) => {
+    openConflict.current?.(null);
+    return new Promise<string | null>((resolve) => {
+      const done = (text: string | null) => {
+        openConflict.current = null;
+        setConflict(null);
+        resolve(text);
+      };
+      openConflict.current = done;
+      setConflict({ name, chunks, done });
+    });
+  }, []);
+
+  /** Merges a changed file into the document, asking about lines changed on both sides. False: not now. */
+  const mergeIn = useCallback(
+    async (id: number, disk: OnDisk): Promise<boolean> => {
+      const d = docsRef.current.find((doc) => doc.id === id);
+      if (d?.status !== 'ok' || disk.gone) return false;
+      const textNow = () => editors.current.get(id)?.getText() ?? d.text;
+      const mine = textNow();
+      const chunks = mergeDocs(d.savedText, mine, disk.text);
+      let merged: string | null;
+      if (conflictsIn(chunks)) {
+        patchDoc(id, { outside: disk, waiting: false });
+        merged = await askConflicts(docName(d), chunks);
+        if (merged === null || textNow() !== mine) return false;
+      } else {
+        merged = joinChunks(chunks);
+      }
+      absorb(id, disk, merged);
+      return true;
+    },
+    [absorb, askConflicts, patchDoc],
+  );
 
   const checkOutside = async (id: number) => {
     const find = () => docsRef.current.find((d) => d.id === id);
@@ -704,58 +764,58 @@ export function Workspace({
       if (!now.outside?.gone) patchDoc(id, { outside: disk });
       return;
     }
+    const { eol, bom } = disk;
     if (disk.text === now.savedText) {
-      if (now.outside || now.eol !== disk.eol) patchDoc(id, { outside: undefined, eol: disk.eol });
+      if (now.outside || now.eol !== eol || now.bom !== bom) patchDoc(id, { outside: undefined, eol, bom });
       return;
     }
     const text = editors.current.get(id)?.getText() ?? now.text;
-    if (text === disk.text) return keepMine(id, disk);
-    const busy = panesRef.current.some((p) => p.active === id && modeHandles.current.get(p.id)?.busy());
-    if (text !== now.savedText || busy) {
+    const waiting = panesRef.current.some((p) => p.active === id && modeHandles.current.get(p.id)?.busy());
+    const chunks = waiting ? [] : mergeDocs(now.savedText, text, disk.text);
+    if (waiting || conflictsIn(chunks)) {
       const shown = now.outside && !now.outside.gone ? now.outside.text : null;
-      if (shown !== disk.text) patchDoc(id, { outside: disk });
+      if (shown !== disk.text || !!now.waiting !== waiting) patchDoc(id, { outside: disk, waiting });
       return;
     }
-    takeOutside(id, disk);
-    setNotice(`'${docName(now)}' 파일이 밖에서 바뀌어 새 내용을 불러왔습니다 (Ctrl+Z: 되돌리기)`);
+    absorb(id, disk, joinChunks(chunks));
+    const what = text === now.savedText ? '새 내용을 불러왔습니다' : '내 수정과 합쳤습니다';
+    setNotice(`'${docName(now)}' 파일이 밖에서 바뀌어 ${what} (Ctrl+Z: 되돌리기)`);
   };
   useOutsideChecks(async () => {
     // A file that cannot be read now (locked, drive away) is looked at again next time.
     for (const d of docsRef.current) await checkOutside(d.id).catch(() => {});
   });
 
-  /** Saves over the document's own file, asking first if another program changed it. */
+  /** Saves over the document's own file, with what another program changed there merged in. */
   const writeBack = useCallback(
     async (id: number, path: string): Promise<boolean> => {
-      const current = () => docsRef.current.find((d) => d.id === id);
-      let asked: string | null = null;
       for (;;) {
-        const d = current();
+        const d = docsRef.current.find((doc) => doc.id === id);
         if (d?.status !== 'ok') return false;
         let disk: OnDisk | null;
         try {
-          disk = await readSettled(fileSystem, path, asked ?? d.savedText);
+          disk = await readSettled(fileSystem, path, d.savedText);
           if (!disk) throw new Error('다른 프로그램이 이 파일을 쓰고 있습니다. 잠시 뒤 다시 저장해 주세요');
         } catch (err) {
           patchDoc(id, { saveError: String(err) });
           return false;
         }
-        const text = editors.current.get(id)?.getText() ?? d.text;
-        if (disk.gone || disk.text === d.savedText || disk.text === text || disk.text === asked) {
-          if (!disk.gone) patchDoc(id, { eol: disk.eol });
-          return writeTo(id, path, text);
+        if (!disk.gone && disk.text !== d.savedText) {
+          if (!(await mergeIn(id, disk))) return false;
+          continue; // read once more: it may have changed while the question was open
         }
-        patchDoc(id, { outside: disk });
-        const choice = await askOverwrite(docName(d));
-        if (choice === 'cancel') return false;
-        if (choice === 'theirs') {
-          takeOutside(id, disk);
-          return true;
+        const editor = editors.current.get(id);
+        const count = editor?.outsideCount() ?? 0;
+        if (!disk.gone && count < (outsideIn.current.get(id) ?? 0)) {
+          if (!(await askWithoutOutside(docName(d)))) return false;
+          outsideIn.current.set(id, count);
+          continue;
         }
-        asked = disk.text; // read once more: it may have changed while the question was open
+        if (!disk.gone) patchDoc(id, { eol: disk.eol, bom: disk.bom });
+        return writeTo(id, path, editor?.getText() ?? d.text);
       }
     },
-    [patchDoc, takeOutside, writeTo],
+    [mergeIn, patchDoc, writeTo],
   );
 
   /**
@@ -779,15 +839,8 @@ export function Workspace({
   );
   /** One save of a document at a time; the next waits and then saves what is new. */
   const saveDoc = useCallback(
-    (d: Doc, pickPath?: boolean): Promise<boolean> => {
-      const before = saves.current.get(d.id) ?? Promise.resolve();
-      const run = before.catch(() => {}).then(() => saveNow(d, pickPath));
-      saves.current.set(d.id, run);
-      return run.finally(() => {
-        if (saves.current.get(d.id) === run) saves.current.delete(d.id);
-      });
-    },
-    [saveNow],
+    (d: Doc, pickPath?: boolean) => inTurn(d.id, () => saveNow(d, pickPath)),
+    [inTurn, saveNow],
   );
   useEffect(() => {
     saveDocRef.current = saveDoc;
@@ -1300,23 +1353,23 @@ export function Workspace({
                 <span>
                   {disk.gone
                     ? '이 파일이 밖에서 지워지거나 옮겨졌습니다. 내용은 이 탭에만 남아 있습니다.'
-                    : d.text === d.savedText
+                    : d.waiting
                       ? '이 파일이 밖에서 바뀌었습니다. 편집을 끝내면 새 내용을 불러옵니다.'
-                      : '이 파일이 밖에서 바뀌었고, 여기에도 저장하지 않은 수정이 있습니다.'}
+                      : '이 파일이 밖에서 바뀌었고, 같은 줄을 여기서도 고쳤습니다.'}
                 </span>
                 {disk.gone ? (
                   <button className="secondary-btn" onClick={() => (flushModeEdits(), void saveDoc(d))}>
                     다시 저장
                   </button>
                 ) : (
-                  <>
-                    <button className="secondary-btn" onClick={() => (flushModeEdits(), keepMine(d.id, disk))}>
-                      내 내용 유지
+                  !d.waiting && (
+                    <button
+                      className="primary-btn"
+                      onClick={() => (flushModeEdits(), void inTurn(d.id, () => mergeIn(d.id, disk)))}
+                    >
+                      비교해서 고르기
                     </button>
-                    <button className="secondary-btn" onClick={() => (flushModeEdits(), takeOutside(d.id, disk))}>
-                      바깥 내용 불러오기
-                    </button>
-                  </>
+                  )
                 )}
               </div>
             );
@@ -1349,6 +1402,7 @@ export function Workspace({
         )}
         <span className="status-mode">{modeLabel(mode)}</span>
       </footer>
+      {conflict && <ConflictDialog fileName={conflict.name} chunks={conflict.chunks} onDone={conflict.done} />}
       {shortcutsOpen && <ShortcutsDialog onClose={closeShortcuts} />}
     </div>
   );

@@ -6,13 +6,17 @@
  */
 export type LineEnding = '\n' | '\r\n';
 
-/** The text with `\n` line endings, and the line ending to write it back with. */
-export function splitLineEndings(raw: string): { text: string; eol: LineEnding } {
+/** The mark some Windows programs put at the start of a file; not part of the text, but kept. */
+const BOM = '\uFEFF';
+
+/** The text with `\n` line endings, and what to write it back with. */
+export function splitLineEndings(raw: string): { text: string; eol: LineEnding; bom: boolean } {
   const eol: LineEnding = raw.includes('\r\n') ? '\r\n' : '\n';
-  return { text: raw.replace(/\r\n?/g, '\n'), eol };
+  const bom = raw.startsWith(BOM);
+  return { text: (bom ? raw.slice(1) : raw).replace(/\r\n?/g, '\n'), eol, bom };
 }
 
-/** `\n` text written with `eol`. */
-export function withLineEndings(text: string, eol: LineEnding): string {
-  return eol === '\r\n' ? text.replace(/\r?\n/g, '\r\n') : text;
+/** `\n` text written with `eol` (and the mark, if the file had it). */
+export function withLineEndings(text: string, eol: LineEnding, bom = false): string {
+  return (bom ? BOM : '') + (eol === '\r\n' ? text.replace(/\r?\n/g, '\r\n') : text);
 }

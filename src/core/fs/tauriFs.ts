@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { exists, readDir, readTextFile, stat, writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
+import { exists, readDir, readFile, stat, writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import { joinPath } from './paths';
 import type { FileSystem } from './types';
 
@@ -34,8 +34,9 @@ export const tauriFs: FileSystem = {
     return entries.map((e) => ({ name: e.name, path: joinPath(path, e.name), isDirectory: e.isDirectory }));
   },
 
-  readTextFile(path) {
-    return readTextFile(path);
+  async readTextFile(path) {
+    // Not the plugin's readTextFile: it drops a BOM, which would be gone after saving.
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await readFile(path));
   },
 
   writeTextFile(path, content) {

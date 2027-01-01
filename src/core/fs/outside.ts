@@ -3,7 +3,7 @@ import { splitLineEndings, type LineEnding } from './lineEndings';
 import type { FileSystem } from './types';
 
 /** What a file on disk holds now (`\n` text), or that it is not there any more. */
-export type OnDisk = { gone: true } | { gone?: false; text: string; eol: LineEnding };
+export type OnDisk = { gone: true } | { gone?: false; text: string; eol: LineEnding; bom: boolean };
 
 /** Another program may still be writing: a change counts once it reads the same twice. */
 const SETTLE_MS = 200;
