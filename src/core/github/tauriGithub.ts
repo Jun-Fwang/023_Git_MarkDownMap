@@ -21,5 +21,6 @@ export const tauriGithub: Github = {
     receive: (path, sha, expected) => invoke('notes_receive', { repo, path, sha, expected }),
     write: (path, content, expected) => invoke('notes_write', { repo, path, content, expected }),
     trash: (path, expected) => invoke('notes_trash', { repo, path, expected }),
+    send: (parent, changes, message) => invoke('notes_send', { repo, parent, changes, message }),
   }),
 };

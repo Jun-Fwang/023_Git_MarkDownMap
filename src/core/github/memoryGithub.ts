@@ -3,7 +3,16 @@ import type { Files, Github, Repo } from './types';
 
 export interface MemoryGithub extends Github {
   /** What tests change: the repository's files (path → text), the connection, the login. */
-  remote: { files: Files; repos: Repo[]; online: boolean; approved: boolean; account: string | null };
+  remote: {
+    files: Files;
+    repos: Repo[];
+    online: boolean;
+    approved: boolean;
+    account: string | null;
+    writable: boolean;
+    /** Messages of the commits sent from here. */
+    sent: string[];
+  };
 }
 
 /**
@@ -17,6 +26,16 @@ export function createMemoryGithub(tree: MemoryTree, dir: string, dirPath: strin
     online: true,
     approved: false,
     account: null,
+    writable: true,
+    sent: [],
+  };
+  // A commit is its number and files, so the same files later are another commit.
+  let commits = 0;
+  let newest = '';
+  const head = () => {
+    const files = JSON.stringify(remote.files);
+    if (newest !== `${commits} ${files}`) newest = `${++commits} ${files}`;
+    return newest;
   };
   const online = () => {
     if (!remote.online) throw 'offline';
@@ -68,12 +87,12 @@ export function createMemoryGithub(tree: MemoryTree, dir: string, dirPath: strin
     },
     async head(_repo, etag) {
       online();
-      const commit = JSON.stringify(remote.files);
+      const commit = head();
       return commit === etag ? null : { commit, etag: commit };
     },
     async tree(_repo, commit) {
       online();
-      return { files: JSON.parse(commit) as Files, skipped: [] };
+      return { files: JSON.parse(commit.slice(commit.indexOf(' '))) as Files, skipped: [] };
     },
     notes: () => ({
       local: async () => list(root()),
@@ -88,6 +107,21 @@ export function createMemoryGithub(tree: MemoryTree, dir: string, dirPath: strin
       },
       write: async (path, content, expected) => put(path, content, expected),
       trash: async (path, expected) => put(path, null, expected),
+      async send(parent, changes, message) {
+        online();
+        if (!remote.writable) throw 'readonly';
+        const here = list(root());
+        if (head() !== parent || changes.some((c) => c.id !== null && here[c.path] !== c.id))
+          return { commit: null, too_big: [] };
+        const files = { ...remote.files };
+        for (const { path, id } of changes) {
+          if (id === null) delete files[path];
+          else files[path] = id;
+        }
+        remote.files = files;
+        remote.sent.push(message);
+        return { commit: head(), too_big: [] };
+      },
     }),
   };
 }

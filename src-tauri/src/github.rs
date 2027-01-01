@@ -1,14 +1,17 @@
-//! GitHub login and receiving notes (PRD C-24). Everything that needs the token happens
+//! GitHub login, receiving (PRD C-24) and sending notes (PRD C-25). Everything that needs the token happens
 //! here: the web side only gets file lists, texts and short error codes. The web side
-//! decides what to do with each file (`src/core/github/receive.ts`).
+//! decides what to do with each file (`src/core/github/`).
 //!
 //! Error codes: `offline`, `login` (log in again), `access` (repository not reachable),
-//! `limit` (too many requests); anything else is a message.
+//! `limit` (too many requests), `readonly` (sending is not allowed), `moved` (the branch got
+//! other commits); anything else is a message.
 
-use reqwest::{Client, RequestBuilder, Response, StatusCode, header};
+use base64::Engine;
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, header};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json as to_json};
 use sha1::{Digest, Sha1};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,6 +22,8 @@ use tokio::sync::Mutex;
 /// The public id of the MarkDownMap GitHub App. Not a secret: the device flow needs none.
 const CLIENT_ID: &str = "Iv23liOTs6ehHlTIzmyQ";
 const NOTE_TYPES: &[&str] = &["md", "markdown"];
+/// Larger files stay on this computer (GitHub takes up to 100 MB, as base64).
+const MAX_BYTES: u64 = 50 * 1024 * 1024;
 
 type Res<T> = Result<T, String>;
 
@@ -39,7 +44,11 @@ pub struct Github {
     device: Mutex<Option<String>>,
     /// Held while the login is read or renewed: a refresh token must be used only once.
     login: Mutex<()>,
+    hashes: std::sync::Mutex<Hashes>,
 }
+
+/// The git id of each file as last read, good while its time and size stay the same.
+type Hashes = HashMap<PathBuf, (SystemTime, u64, String)>;
 
 impl Github {
     pub fn new() -> Self {
@@ -55,7 +64,7 @@ impl Github {
             .timeout(Duration::from_secs(60))
             .build()
             .expect("http client");
-        Self { client, device: Mutex::new(None), login: Mutex::new(()) }
+        Self { client, device: Mutex::new(None), login: Mutex::new(()), hashes: Default::default() }
     }
 }
 
@@ -163,31 +172,56 @@ async fn token(app: &AppHandle, gh: &Github, rejected: Option<&str>) -> Res<Stri
 
 /// GET from the API; None when it is still what `etag` names.
 async fn get(app: &AppHandle, gh: &Github, path: &str, accept: &str, etag: Option<&str>) -> Res<Option<Response>> {
+    let request = || {
+        let request = gh.client.get(api(path)).header(header::ACCEPT, accept);
+        match etag {
+            Some(etag) => request.header(header::IF_NONE_MATCH, etag),
+            None => request,
+        }
+    };
+    call(app, gh, false, request).await
+}
+
+/// Creates or moves something in the repository.
+async fn write_json<T: DeserializeOwned>(app: &AppHandle, gh: &Github, method: Method, path: &str, body: Value) -> Res<T> {
+    let request = || {
+        let request = gh.client.request(method.clone(), api(path)).header(header::ACCEPT, "application/vnd.github+json");
+        request.timeout(Duration::from_secs(300)).json(&body)
+    };
+    json(call(app, gh, true, request).await?.ok_or("offline")?).await
+}
+
+/// One request with a login that works; None: not modified.
+async fn call(app: &AppHandle, gh: &Github, writes: bool, request: impl Fn() -> RequestBuilder) -> Res<Option<Response>> {
     let mut rejected: Option<String> = None;
     loop {
         let token = token(app, gh, rejected.as_deref()).await?;
-        let mut request = gh.client.get(api(path)).bearer_auth(&token).header(header::ACCEPT, accept);
-        request = request.header("X-GitHub-Api-Version", "2022-11-28");
-        if let Some(etag) = etag {
-            request = request.header(header::IF_NONE_MATCH, etag);
-        }
-        let response = send(request).await?;
+        let response = send(request().bearer_auth(&token).header("X-GitHub-Api-Version", "2022-11-28")).await?;
         let status = response.status();
+        if status == StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+        if status.is_success() {
+            return Ok(Some(response));
+        }
         let limited = status == StatusCode::TOO_MANY_REQUESTS
             || response.headers().get("x-ratelimit-remaining").is_some_and(|v| v == "0")
             || response.headers().contains_key(header::RETRY_AFTER);
+        let reply: Value = response.json().await.unwrap_or_default();
+        let said = reply["message"].as_str().unwrap_or_default();
+        let limited = limited || said.contains("rate limit");
         return match status {
-            StatusCode::NOT_MODIFIED => Ok(None),
-            s if s.is_success() => Ok(Some(response)),
             StatusCode::UNAUTHORIZED if rejected.is_none() => {
                 rejected = Some(token);
                 continue;
             }
             StatusCode::UNAUTHORIZED => Err("login".into()),
             StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS if limited => Err("limit".into()),
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND if writes => Err("readonly".into()),
             StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Err("access".into()),
+            StatusCode::UNPROCESSABLE_ENTITY if said.contains("fast forward") => Err("moved".into()),
             s if s.is_server_error() => Err("offline".into()),
-            s => Err(format!("GitHub {s}")),
+            s => Err(format!("GitHub {s} {said}").trim_end().into()),
         };
     }
 }
@@ -293,16 +327,24 @@ fn replace(file: &Path, bytes: &[u8], expected: Option<&str>) -> Res<bool> {
     done
 }
 
-fn hashes(root: &Path, dir: &Path, prefix: &str, found: &mut BTreeMap<String, String>) -> Res<()> {
+fn hashes(dir: &Path, prefix: &str, known: &mut Hashes, found: &mut BTreeMap<String, String>) -> Res<()> {
     for item in std::fs::read_dir(dir).map_err(text)? {
         let item = item.map_err(text)?;
         let Ok(name) = item.file_name().into_string() else { continue };
         let path = format!("{prefix}{name}");
         let kind = item.file_type().map_err(text)?;
         if kind.is_dir() && !name.starts_with('.') {
-            hashes(root, &item.path(), &format!("{path}/"), found)?;
+            hashes(&item.path(), &format!("{path}/"), known, found)?;
         } else if kind.is_file() && is_note(&path) {
-            if let Some(sha) = sha_on_disk(&item.path())? {
+            // Taken before reading: a change while it is read shows next time.
+            let Ok(meta) = std::fs::metadata(item.path()) else { continue };
+            let time = meta.modified().map_err(text)?;
+            let sha = match known.get(&item.path()) {
+                Some((t, size, sha)) if (*t, *size) == (time, meta.len()) => Some(sha.clone()),
+                _ => sha_on_disk(&item.path())?,
+            };
+            if let Some(sha) = sha {
+                known.insert(item.path(), (time, meta.len(), sha.clone()));
                 found.insert(path, sha);
             }
         }
@@ -510,10 +552,10 @@ pub async fn gh_blob(app: AppHandle, gh: State<'_, Github>, repo: String, sha: S
 
 /// The notes on this computer: path → git id.
 #[tauri::command(async)]
-pub fn notes_list(app: AppHandle, repo: String) -> Res<BTreeMap<String, String>> {
-    let root = notes_folder(&app, &repo)?;
+pub fn notes_list(app: AppHandle, gh: State<'_, Github>, repo: String) -> Res<BTreeMap<String, String>> {
     let mut found = BTreeMap::new();
-    hashes(&root, &root, "", &mut found)?;
+    let mut known = gh.hashes.lock().unwrap_or_else(|e| e.into_inner());
+    hashes(&notes_folder(&app, &repo)?, "", &mut known, &mut found)?;
     Ok(found)
 }
 
@@ -550,6 +592,113 @@ pub fn notes_trash(app: AppHandle, repo: String, path: String, expected: String)
     Ok(true)
 }
 
+// ----- commands: sending (PRD C-25) -----
+
+#[derive(Deserialize)]
+pub struct Change {
+    path: String,
+    /// The git id it has here; None: deleted.
+    id: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Sent {
+    /// The new commit (`parent` when nothing could be sent). None: GitHub got another commit
+    /// or a file here changed meanwhile, and nothing was sent.
+    commit: Option<String>,
+    too_big: Vec<String>,
+}
+
+/// Text that can go into a tree request as it is; anything else is uploaded as bytes.
+fn inline(path: &str, bytes: Vec<u8>) -> Result<String, Vec<u8>> {
+    if crate::is_image(Path::new(path)) || bytes.starts_with(b"\xEF\xBB\xBF") || bytes.contains(&0) {
+        return Err(bytes);
+    }
+    String::from_utf8(bytes).map_err(|e| e.into_bytes())
+}
+
+/// Puts changes of the notes folder on the default branch as one commit on top of `parent`.
+/// The branch only ever moves forward, so a commit made elsewhere is never lost.
+#[tauri::command]
+pub async fn notes_send(
+    app: AppHandle,
+    gh: State<'_, Github>,
+    repo: String,
+    parent: String,
+    changes: Vec<Change>,
+    message: String,
+) -> Res<Sent> {
+    #[derive(Deserialize)]
+    struct Id {
+        sha: String,
+    }
+    #[derive(Deserialize)]
+    struct Commit {
+        tree: Id,
+    }
+    #[derive(Deserialize)]
+    struct Info {
+        default_branch: String,
+    }
+    let root = notes_folder(&app, &repo)?;
+    check_sha(&parent)?;
+    let mut items = Vec::new();
+    let mut too_big = Vec::new();
+    for Change { path, id } in changes {
+        let file = local_path(&root, &path)?;
+        let mut item = to_json!({ "path": &path, "mode": "100644", "type": "blob" });
+        let Some(id) = id else {
+            item["sha"] = Value::Null;
+            items.push(item);
+            continue;
+        };
+        if std::fs::metadata(&file).is_ok_and(|m| m.len() > MAX_BYTES) {
+            too_big.push(path);
+            continue;
+        }
+        let bytes = match std::fs::read(&file) {
+            Ok(bytes) if git_sha(&bytes) == id => bytes,
+            Ok(_) => {
+                // Read again next time, even if its time and size say it is the same.
+                gh.hashes.lock().unwrap_or_else(|e| e.into_inner()).remove(&file);
+                return Ok(Sent { commit: None, too_big });
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Sent { commit: None, too_big }),
+            Err(e) => return Err(text(e)),
+        };
+        match inline(&path, bytes) {
+            Ok(content) => item["content"] = content.into(),
+            Err(bytes) => {
+                let content = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                let body = to_json!({ "content": content, "encoding": "base64" });
+                let made: Id = write_json(&app, &gh, Method::POST, &format!("/repos/{repo}/git/blobs"), body).await?;
+                if made.sha != id {
+                    return Err("offline".into()); // cut off on the way
+                }
+                item["sha"] = id.into();
+            }
+        }
+        items.push(item);
+    }
+    if items.is_empty() {
+        return Ok(Sent { commit: Some(parent), too_big });
+    }
+    let info: Info = get_json(&app, &gh, &format!("/repos/{repo}")).await?;
+    let before: Commit = get_json(&app, &gh, &format!("/repos/{repo}/git/commits/{parent}")).await?;
+    let body = to_json!({ "base_tree": before.tree.sha, "tree": items });
+    let tree: Id = write_json(&app, &gh, Method::POST, &format!("/repos/{repo}/git/trees"), body).await?;
+    let body = to_json!({ "message": message, "tree": tree.sha, "parents": [parent] });
+    let commit: Id = write_json(&app, &gh, Method::POST, &format!("/repos/{repo}/git/commits"), body).await?;
+    check_sha(&commit.sha)?;
+    let branch = format!("/repos/{repo}/git/refs/heads/{}", info.default_branch);
+    let body = to_json!({ "sha": commit.sha, "force": false });
+    match write_json::<Value>(&app, &gh, Method::PATCH, &branch, body).await {
+        Ok(_) => Ok(Sent { commit: Some(commit.sha), too_big }),
+        Err(e) if e == "moved" => Ok(Sent { commit: None, too_big }),
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,6 +707,15 @@ mod tests {
     fn git_ids_match_git() {
         assert_eq!(git_sha(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
         assert_eq!(git_sha(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
+    }
+
+    #[test]
+    fn only_plain_text_goes_inline() {
+        assert_eq!(inline("a.md", "가\r\n".into()).unwrap(), "가\r\n");
+        for bytes in [&b"\xEF\xBB\xBFa"[..], b"a\0b", b"\xB0\xA1"] {
+            assert_eq!(inline("a.md", bytes.to_vec()).unwrap_err(), bytes);
+        }
+        assert!(inline("a.svg", b"<svg/>".to_vec()).is_err());
     }
 
     #[test]
@@ -588,8 +746,12 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), b"1");
         assert!(replace(&file, b"2", Some(&git_sha(b"1"))).unwrap());
         let mut found = BTreeMap::new();
-        hashes(&root, &root, "", &mut found).unwrap();
+        let mut known = Hashes::new();
+        hashes(&root, "", &mut known, &mut found).unwrap();
         assert_eq!(found, BTreeMap::from([("폴더/a.md".to_string(), git_sha(b"2"))]));
+        std::fs::write(&file, b"three").unwrap();
+        hashes(&root, "", &mut known, &mut found).unwrap();
+        assert_eq!(found["폴더/a.md"], git_sha(b"three"));
         assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1); // no temp file left
         std::fs::remove_dir_all(&root).unwrap();
     }

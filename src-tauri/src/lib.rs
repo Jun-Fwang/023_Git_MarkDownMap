@@ -133,7 +133,8 @@ pub fn run() {
             github::notes_list,
             github::notes_receive,
             github::notes_write,
-            github::notes_trash
+            github::notes_trash,
+            github::notes_send
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

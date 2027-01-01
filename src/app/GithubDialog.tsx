@@ -118,7 +118,7 @@ export function GithubDialog({ onConnect, onClose }: GithubDialogProps) {
       )}
       {step.at === 'repos' && (
         <>
-          <p>노트를 받을 레포를 고르세요.</p>
+          <p>노트를 주고받을 레포를 고르세요.</p>
           <div className="github-repos">
             {step.repos.map((r) => (
               <button key={r.full_name} className="secondary-btn" onClick={() => onConnect(r.full_name)}>

@@ -30,6 +30,6 @@ git push origin v<버전>
 
 **자동 업데이트 서명 키**: 업데이트 파일은 서명이 맞아야 설치됩니다. 개인 키는 이 PC의 `%USERPROFILE%\.tauri\markdownmap.key`(비밀번호 없음)에 있고, 같은 내용이 레포 Secrets `TAURI_SIGNING_PRIVATE_KEY`에 등록되어 있습니다. 공개 키는 `tauri.conf.json`의 `plugins.updater.pubkey`입니다. **개인 키를 잃어버리면 이미 설치된 앱에 업데이트를 보낼 수 없으니** 따로 백업해 두세요.
 
-**GitHub App (노트 받기, PRD C-24)**: `src-tauri/src/github.rs`의 `CLIENT_ID`는 공개해도 되는 값이고, 비밀 키는 쓰지 않습니다. App 설정은 Device Flow 켜기, 사용자 토큰 만료 켜기, Webhook 끄기, Repository permissions의 Contents 읽기·쓰기입니다. 디버그 빌드에서만 환경 변수 `MARKDOWNMAP_GITHUB`(가짜 GitHub 서버 주소)와 `MARKDOWNMAP_NOTES`(노트 폴더)로 시험할 수 있습니다. Rust 시험은 `src-tauri`에서 `cargo test`.
+**GitHub App (노트 받기·올리기, PRD C-24, C-25)**: `src-tauri/src/github.rs`의 `CLIENT_ID`는 공개해도 되는 값이고, 비밀 키는 쓰지 않습니다. App 설정은 Device Flow 켜기, 사용자 토큰 만료 켜기, Webhook 끄기, Repository permissions의 Contents 읽기·쓰기입니다. 디버그 빌드에서만 환경 변수 `MARKDOWNMAP_GITHUB`(가짜 GitHub 서버 주소)와 `MARKDOWNMAP_NOTES`(노트 폴더)로 시험할 수 있습니다. Rust 시험은 `src-tauri`에서 `cargo test`.
 
 `pnpm tauri build`는 처음 실행할 때 설치 파일 제작 도구(NSIS)를 GitHub에서 `%LOCALAPPDATA%\tauri`로 내려받습니다.

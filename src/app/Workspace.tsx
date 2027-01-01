@@ -293,6 +293,7 @@ export function Workspace({
   /** Ends in-progress preview / mind-map edits on every side. */
   const flushModeEdits = useCallback(() => modeHandles.current.forEach((h) => h.flush()), []);
 
+  const finishGithubRef = useRef(async () => {});
   useEffect(
     () =>
       guardWindowClose(
@@ -305,6 +306,7 @@ export function Workspace({
           for (const d of docsRef.current.filter(hasUnsaved)) if (!(await saveDocRef.current(d))) return false;
           return true;
         },
+        () => finishGithubRef.current(),
       ),
     [flushModeEdits, hasUnsaved],
   );
@@ -811,6 +813,11 @@ export function Workspace({
     },
   });
 
+  const { onSaved: sendSaved, finish: finishGithub } = gh;
+  useEffect(() => {
+    finishGithubRef.current = finishGithub;
+  }, [finishGithub]);
+
   /** Saves over the document's own file, with what another program changed there merged in. */
   const writeBack = useCallback(
     async (id: number, path: string): Promise<boolean> => {
@@ -851,16 +858,23 @@ export function Workspace({
     async (asked: Doc, pickPath = !asked.path) => {
       const d = docsRef.current.find((doc) => doc.id === asked.id);
       if (d?.status !== 'ok') return false;
-      if (!pickPath && d.path) return !hasUnsaved(d) || writeBack(d.id, d.path);
+      if (!pickPath && d.path) {
+        const done = !hasUnsaved(d) || (await writeBack(d.id, d.path));
+        if (done) sendSaved(d.path);
+        return done;
+      }
       let target = await fileSystem.pickSavePath(docName(d), d.path ? parentDir(d.path) : rootPath);
       if (!target) return false;
       if (!/\.(md|markdown)$/i.test(target)) target += '.md';
       const text = editors.current.get(d.id)?.getText() ?? d.text;
       const ok = await (target === d.path ? writeBack(d.id, target) : writeTo(d.id, target, text));
-      if (ok) setExplorerVersion((v) => v + 1);
+      if (ok) {
+        setExplorerVersion((v) => v + 1);
+        sendSaved(target);
+      }
       return ok;
     },
-    [rootPath, writeTo, writeBack, hasUnsaved],
+    [rootPath, writeTo, writeBack, hasUnsaved, sendSaved],
   );
   /** One save of a document at a time; the next waits and then saves what is new. */
   const saveDoc = useCallback(

@@ -84,12 +84,13 @@ export function setWindowTitle(fileLabel: string | null) {
 /**
  * Asks before the window closes while `isDirty()` is true; "save" runs `saveAll`
  * and keeps the window open if that does not finish (a Save As was cancelled, a write failed).
- * Returns a cleanup function.
+ * `finish` runs last, when the window is about to close. Returns a cleanup function.
  */
 export function guardWindowClose(
   isDirty: () => boolean,
   fileName: () => string,
   saveAll: () => Promise<boolean>,
+  finish: () => Promise<void>,
 ): () => void {
   if (!isDesktop) {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -99,9 +100,11 @@ export function guardWindowClose(
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }
   const unlisten = getCurrentWindow().onCloseRequested(async (event) => {
-    if (!isDirty()) return;
-    const choice = await askUnsaved(fileName());
-    if (choice === 'cancel' || (choice === 'save' && !(await saveAll()))) event.preventDefault();
+    if (isDirty()) {
+      const choice = await askUnsaved(fileName());
+      if (choice === 'cancel' || (choice === 'save' && !(await saveAll()))) return event.preventDefault();
+    }
+    await finish();
   });
   return () => void unlisten.then((fn) => fn());
 }

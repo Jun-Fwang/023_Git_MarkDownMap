@@ -43,7 +43,7 @@
     │   ├── updater.ts           # 시작 후 또는 도움말 메뉴에서 새 버전 확인 → 업데이트 묻기 (PRD C-14, C-23)
     │   ├── platform.ts, theme.ts, dom.ts
     ├── core/                    # UI 없는 순수 로직 (단위 테스트 집중)
-    │   ├── github/              # 무엇을 받고 합치고 물을지 정하기(receive), tauriGithub(실제) / memoryGithub(브라우저 데모·시험) (PRD C-24)
+    │   ├── github/              # 받고 합치고 물을 것(receive), 올릴 것과 한 번의 맞추기(sync) 정하기, tauriGithub(실제) / memoryGithub(브라우저 데모·시험) (PRD C-24, C-25)
     │   ├── merge/               # 줄 단위 3방향 합치기 (PRD C-22)
     │   ├── fs/                  # FileSystem 추상화: tauriFs(실제) / memoryFs(브라우저 데모), 드롭 처리, 밖에서 바뀐 파일 읽기(outside)
     │   ├── explorer/            # 항목 정렬·필터
@@ -62,7 +62,7 @@
 4. **Preview**: 평소에는 읽기 전용 렌더링이고, 제목 구역(가장 높은 단계 제목마다, 하위 제목 포함)을 클릭하면 그 구역을 Milkdown으로 편집합니다(콜아웃 안은 그 콜아웃만). 저장할 때 편집 전후를 블록 단위로 비교해 바뀐 블록만 반영하고, 나머지는 원문 그대로 둡니다.
 5. **MindMap**: `simple-mind-map`을 어댑터로 감쌉니다. 라이브러리 이벤트(이동·이름 변경·추가·삭제)는 `core/treeOps`로 원문을 바꾼 뒤 다시 파싱한 트리로 그립니다.
 6. **노드 스타일**: 노드 줄 끝의 `<!-- mm:{...} -->` 주석으로 파일에 저장합니다.
-7. **GitHub 노트**: 토큰이 필요한 일은 모두 Rust(`src-tauri/src/github.rs`)가 하고, 화면 쪽은 파일 목록(경로 → git id)과 글만 받습니다. 파일마다 마지막으로 양쪽이 같았던 git id(localStorage `markdownmap.github.base:<레포>`)를 기준으로 어느 쪽이 바뀌었는지 판단합니다. 디스크의 파일은 예상한 내용 그대로일 때만 바꾸고, 열린 탭은 밖에서 바뀐 파일(C-21, C-22)로 알아챕니다.
+7. **GitHub 노트**: 토큰이 필요한 일은 모두 Rust(`src-tauri/src/github.rs`)가 하고, 화면 쪽은 파일 목록(경로 → git id)과 글만 받습니다. 파일마다 마지막으로 양쪽이 같았던 git id(localStorage `markdownmap.github.base:<레포>`)를 기준으로 어느 쪽이 바뀌었는지 판단합니다. 디스크의 파일은 예상한 내용 그대로일 때만 바꾸고, 열린 탭은 밖에서 바뀐 파일(C-21, C-22)로 알아챕니다. 올리기(C-25)는 받은 다음에 하고, 마지막으로 같았던 id와 다른 파일을 Git Data API(tree → commit → ref, `force: false`)로 커밋 하나에 담습니다. 브랜치가 그사이 움직였으면 다시 받고 올립니다. GitHub가 잠깐 옛 커밋으로 답해도 이미 지난 커밋은 새 소식으로 보지 않습니다.
 
 ## 4. 실행 흐름
 

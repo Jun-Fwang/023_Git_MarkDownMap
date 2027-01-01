@@ -110,7 +110,7 @@ export interface Questions {
   conflict(path: string, chunks: Chunk[]): Promise<string | null>;
   /** Use GitHub's picture (the one here goes to the Recycle Bin)? */
   picture(path: string): Promise<boolean | null>;
-  /** Move the files deleted on GitHub to the Recycle Bin here too? */
+  /** Move the files deleted on GitHub to the Recycle Bin here too? No: they are sent again. */
   deleted(paths: string[]): Promise<boolean | null>;
 }
 
@@ -119,7 +119,7 @@ export async function decide(host: NotesHost, base: Files, remote: Files, left: 
   if (left.deleted.length) {
     const yes = await ask.deleted(left.deleted);
     for (const path of yes === null ? [] : left.deleted) {
-      if (!yes || (await host.trash(path, base[path]))) delete base[path]; // kept: a note of this computer
+      if (!yes || (await host.trash(path, base[path]))) delete base[path]; // kept: a new note
     }
   }
   for (const path of left.conflicts) {

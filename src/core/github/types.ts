@@ -9,10 +9,17 @@ export interface Repo {
 /** `slower`: ask less often. */
 export type LoginState = 'done' | 'wait' | 'slower' | 'expired' | 'denied';
 
+/** A file to send: the git id it has here, or null when it was deleted. */
+export interface Change {
+  path: string;
+  id: string | null;
+}
+
 /**
- * GitHub and the notes folder as the app uses them (PRD C-24). The desktop app does all
+ * GitHub and the notes folder as the app uses them (PRD C-24, C-25). The desktop app does all
  * of it in Rust, which alone holds the login; the browser demo uses an in-memory one.
- * Failures are thrown as strings: `offline`, `login`, `access`, `limit`, or a message.
+ * Failures are thrown as strings: `offline`, `login`, `access`, `limit`, `readonly`
+ * (sending is not allowed), or a message.
  */
 export interface Github {
   /** Starts a login: the code to enter at `url`, asked about every `interval` seconds. */
@@ -45,4 +52,9 @@ export interface NotesHost {
   write(path: string, content: string, expected: string): Promise<boolean>;
   /** Moves the file to the Recycle Bin. */
   trash(path: string, expected: string): Promise<boolean>;
+  /**
+   * Makes one commit on top of `parent`. `commit` is null, and nothing was sent, when GitHub
+   * has other commits by now or a file is not what `changes` says. Files in `too_big` are left out.
+   */
+  send(parent: string, changes: Change[], message: string): Promise<{ commit: string | null; too_big: string[] }>;
 }
