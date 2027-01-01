@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 /** One command of a menu; `checked` shows a ✓ (a toggle, or the chosen one of a group). */
 export interface MenuCommand {
@@ -19,15 +19,13 @@ export interface MenuDef {
 
 interface MenuBarProps {
   menus: MenuDef[];
-  /** Shown at the right end of the bar (the mode switch). */
-  children?: ReactNode;
 }
 
 /**
  * A plain text menu bar like Windows Notepad's (PRD C-15): click a name to open its menu,
  * move to another name while one is open to switch, Esc or a click outside closes.
  */
-export function MenuBar({ menus, children }: MenuBarProps) {
+export function MenuBar({ menus }: MenuBarProps) {
   const [open, setOpen] = useState<number | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
@@ -93,7 +91,6 @@ export function MenuBar({ menus, children }: MenuBarProps) {
           </div>
         ))}
       </nav>
-      {children}
     </header>
   );
 }

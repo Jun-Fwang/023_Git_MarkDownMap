@@ -1167,7 +1167,7 @@ export function Workspace({
       label: '보기',
       items: [
         ...MODES.map((m) => ({
-          label: m.id === 'preview' ? m.label : `고급 모드: ${m.label}`,
+          label: m.label,
           run: () => changeMode(m.id),
           checked: mode === m.id,
         })),
@@ -1215,9 +1215,7 @@ export function Workspace({
 
   return (
     <div className="app">
-      <MenuBar menus={menus}>
-        <ModeSwitch mode={mode} onChange={changeMode} split={isSplit} />
-      </MenuBar>
+      <MenuBar menus={menus} />
 
       <div
         className={`workspace${explorerVisible ? '' : ' explorer-hidden'}`}
@@ -1420,6 +1418,7 @@ export function Workspace({
           })}
           {splitZone && <div className="split-drop-zone" aria-hidden="true" />}
         </section>
+        <ModeSwitch mode={mode} onChange={changeMode} split={isSplit} />
       </div>
 
       <footer className="statusbar">

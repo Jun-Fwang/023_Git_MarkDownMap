@@ -30,7 +30,7 @@
     ├── app/
     │   ├── Workspace.tsx        # 메뉴 내용, 화면(pane, 최대 2)별 탭 목록·활성 탭(항상 탭 1개 이상), 탐색기, 상태 표시줄
     │   ├── MenuBar.tsx          # 메모장식 글자 메뉴 줄 (파일·편집·보기·GitHub·도움말) (PRD C-15)
-    │   ├── ModeSwitch.tsx       # 메뉴 줄 오른쪽 `Preview` + `고급 모드 ▾`(Plain text·MindMap) 모드 전환 (PRD C-2)
+    │   ├── ModeSwitch.tsx       # 창 오른쪽에 세로로 놓인 Preview·MindMap·Plain text 버튼 (PRD C-2)
     │   ├── ShortcutsDialog.tsx  # 도움말 > 단축키 보기 (F1, PRD C-19)
     │   ├── TabBar.tsx           # 파일 탭 (전환·닫기·순서 이동·분할, + 새 탭)
     │   ├── explorer/            # 탐색기 사이드바, 폭 조절

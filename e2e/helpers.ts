@@ -54,18 +54,11 @@ export async function clickNodeButton(page: Page, title: string, name: string) {
   await node(page, title).getByRole('button', { name }).click();
 }
 
-/** Switches the focused side's mode with the toolbar: Preview, or an advanced mode from its drop-down. */
+/** Switches the focused side's mode with the buttons at the right edge. */
 export async function setMode(page: Page, mode: 'editor' | 'preview' | 'mindmap') {
-  const bar = page.locator('.mode-switch');
-  if (mode === 'preview') {
-    await bar.getByRole('button', { name: 'Preview', exact: true }).click();
-  } else {
-    await bar.locator('.mode-advanced').click();
-    await bar.getByRole('menuitemradio', { name: mode === 'editor' ? 'Plain text' : 'MindMap' }).click();
-  }
-  await expect(page.locator('.status-mode')).toHaveText(
-    mode === 'preview' ? 'Preview' : mode === 'editor' ? 'Plain text' : 'MindMap',
-  );
+  const name = { preview: 'Preview', mindmap: 'MindMap', editor: 'Plain text' }[mode];
+  await page.locator('.mode-switch').getByRole('button', { name, exact: true }).click();
+  await expect(page.locator('.status-mode')).toHaveText(name);
 }
 
 /** Ctrl+N: a new blank tab (it opens in Preview, M206 45번), turned to Plain text to type its source. */

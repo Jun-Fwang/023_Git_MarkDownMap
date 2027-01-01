@@ -151,23 +151,25 @@ test('the preview shows no outlines, reading or editing (M206 item 7)', async ({
   expect(await frame('.preview-block.editing')).toEqual({ border: 'rgba(0, 0, 0, 0)', shadow: 'none' });
 });
 
-test('the toolbar: Preview, and Plain text · MindMap under 고급 모드; no mode shortcuts', async ({ page, context }) => {
+test('Preview, MindMap and Plain text are buttons, one below the other; no mode shortcuts', async ({
+  page,
+  context,
+}) => {
   await openDemoFile(page, ['기획', 'PRD.md'], 'preview');
-  const bar = page.locator('.mode-switch');
-  const preview = bar.getByRole('button', { name: 'Preview', exact: true });
-  const advanced = bar.locator('.mode-advanced');
-  await expect(bar.getByRole('button')).toHaveCount(2);
-  await expect(preview).toHaveClass('active');
-  await expect(advanced).toHaveText(/^고급 모드/);
-
-  await advanced.click();
-  await expect(bar.getByRole('menuitemradio')).toHaveText(['Plain text', 'MindMap']);
-  await bar.getByRole('menuitemradio', { name: 'Plain text' }).click();
+  const buttons = page.locator('.mode-switch').getByRole('button');
+  const preview = buttons.first();
+  await expect(buttons).toHaveText(['Preview', 'MindMap', 'Plain text']);
+  const boxes = await buttons.evaluateAll((all) => all.map((b) => b.getBoundingClientRect().toJSON() as DOMRect));
+  for (const [i, box] of boxes.entries()) {
+    expect(box.x).toBe(boxes[0].x);
+    if (i) expect(box.top).toBeGreaterThanOrEqual(boxes[i - 1].bottom);
+  }
+  await expect(preview).toHaveAttribute('aria-pressed', 'true');
+  await buttons.nth(1).click();
+  await expect(page.locator('.status-mode')).toHaveText('MindMap');
+  await buttons.nth(2).click();
   await expect(page.locator('.status-mode')).toHaveText('Plain text');
-  await expect(advanced).toHaveText(/^고급: Plain text/);
-  // In an advanced mode the Preview button is highlighted as the way back.
-  await expect(preview).toHaveClass('main-mode');
-  expect(await preview.evaluate((el) => getComputedStyle(el).boxShadow)).not.toBe('none');
+  await expect(preview).toHaveAttribute('aria-pressed', 'false');
 
   // The old shortcuts do nothing now. Ctrl+Shift+V is the browser's own paste, so the
   // clipboard is emptied first: an earlier test may have left text on it.
@@ -181,7 +183,7 @@ test('the toolbar: Preview, and Plain text · MindMap under 고급 모드; no mo
 
   await preview.click();
   await expect(page.locator('.preview-scroll')).toBeVisible();
-  await expect(preview).toHaveClass('active');
+  await expect(preview).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('Ctrl+F in Preview finds the text shown and replaces it in the source', async ({ page }) => {
