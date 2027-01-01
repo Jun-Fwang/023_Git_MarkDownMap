@@ -1,3 +1,5 @@
+mod github;
+
 use percent_encoding::percent_decode_str;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
@@ -113,7 +115,26 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         // Checks GitHub Releases for a newer version (latest.json, signed).
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![read_image, save_image, allow_parent_folder, is_portable])
+        .manage(github::Github::new())
+        .invoke_handler(tauri::generate_handler![
+            read_image,
+            save_image,
+            allow_parent_folder,
+            is_portable,
+            github::gh_login_start,
+            github::gh_login_poll,
+            github::gh_account,
+            github::gh_logout,
+            github::gh_repos,
+            github::gh_folder,
+            github::gh_head,
+            github::gh_tree,
+            github::gh_blob,
+            github::notes_list,
+            github::notes_receive,
+            github::notes_write,
+            github::notes_trash
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

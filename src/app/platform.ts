@@ -64,6 +64,15 @@ export async function askWithoutOutside(fileName: string): Promise<boolean> {
   return result === labels.ok || result === 'Ok';
 }
 
+/** A yes/no question of the system; null when it was closed without an answer. */
+export async function askYesNo(text: string, yes: string, no: string): Promise<boolean | null> {
+  if (!isDesktop) return window.confirm(text);
+  const buttons = { yes, no, cancel: '나중에' };
+  const result = await message(text, { title: 'MarkDownMap', kind: 'info', buttons });
+  if (result === yes || result === 'Yes') return true;
+  return result === no || result === 'No' ? false : null;
+}
+
 /** Title bar: the open file, then the program and its version (PRD C-23). */
 export function setWindowTitle(fileLabel: string | null) {
   const program = `MarkDownMap ${APP_VERSION}`;

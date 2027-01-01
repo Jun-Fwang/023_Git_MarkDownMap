@@ -35,6 +35,8 @@ import {
   setWindowTitle,
 } from './platform';
 import { checkForUpdate } from './updater';
+import { GithubDialog } from './GithubDialog';
+import { useGithub } from './useGithub';
 
 const IMAGE_DROP_HINT = '사진은 MindMap 모드에서 노드 위에 놓으면 들어갑니다';
 
@@ -795,6 +797,20 @@ export function Workspace({
     for (const d of docsRef.current) await checkOutside(d.id).catch(() => {});
   });
 
+  // ----- notes from GitHub (PRD C-24) -----
+  const gh = useGithub({
+    notify: setNotice,
+    askConflicts,
+    onReceived: () => setExplorerVersion((v) => v + 1),
+    showFolder,
+    // A file that is open is replaced between its saves, never during one.
+    inTurn: (path, job) => {
+      const same = (p: string | null) => p?.replaceAll('\\', '/').toLowerCase();
+      const d = docsRef.current.find((doc) => same(doc.path) === same(path));
+      return d ? inTurn(d.id, job) : job();
+    },
+  });
+
   /** Saves over the document's own file, with what another program changed there merged in. */
   const writeBack = useCallback(
     async (id: number, path: string): Promise<boolean> => {
@@ -1172,6 +1188,7 @@ export function Workspace({
         { label: `원래 크기 (지금 ${Math.round(zoom * 100)}%)`, shortcut: 'Ctrl+0', run: () => onZoom(0) },
       ],
     },
+    { label: 'GitHub', items: gh.menu },
     {
       label: '도움말',
       items: [
@@ -1413,9 +1430,19 @@ export function Workspace({
             {Math.round(zoom * 100)}%
           </button>
         )}
+        {gh.status && (
+          <button
+            className={`status-github${gh.status.attention ? ' attention' : ''}`}
+            title={gh.status.title}
+            onClick={gh.status.run}
+          >
+            {gh.status.label}
+          </button>
+        )}
         <span className="status-mode">{modeLabel(mode)}</span>
       </footer>
       {conflict && <ConflictDialog fileName={conflict.name} chunks={conflict.chunks} onDone={conflict.done} />}
+      {gh.loginOpen && <GithubDialog onConnect={gh.connect} onClose={gh.closeLogin} />}
       {shortcutsOpen && <ShortcutsDialog onClose={closeShortcuts} />}
     </div>
   );

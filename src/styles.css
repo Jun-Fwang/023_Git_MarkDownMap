@@ -2372,6 +2372,87 @@ kbd {
   cursor: default;
 }
 
+.status-github {
+  padding: 0 6px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.status-github:hover {
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+}
+
+.status-github.attention {
+  background: var(--accent);
+  color: #fff;
+}
+
+/* GitHub login (PRD C-24). */
+.github-dialog {
+  box-sizing: border-box;
+  width: min(460px, calc(100vw - 48px));
+  padding: 20px 22px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 14px;
+  line-height: 1.6;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 25%);
+}
+
+.github-dialog::backdrop {
+  background: rgb(0 0 0 / 35%);
+}
+
+.github-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.github-dialog ol {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+
+.github-dialog .github-code {
+  margin: 0 0 14px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 26px;
+  letter-spacing: 3px;
+  text-align: center;
+  user-select: text;
+}
+
+.github-dialog .github-repos {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.github-dialog .github-repos button {
+  text-align: left;
+}
+
+.github-dialog .github-hint {
+  color: var(--fg-muted);
+  font-size: 13px;
+}
+
+.github-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .status-notice {
   color: var(--warn);
 }

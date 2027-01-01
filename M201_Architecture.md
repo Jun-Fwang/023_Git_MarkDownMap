@@ -23,13 +23,13 @@
 ├── README.md, M201~M206 문서, S301_Environment_Setup.md, docs/
 ├── MarkDownMap_Run.bat / MarkDownMap_Install.bat   # 릴리스에서 실행 파일/설치 파일 받기 (scripts/install.ps1)
 ├── .github/workflows/  # ci.yml(테스트), release.yml(태그 푸시 → 설치 파일·latest.json 릴리스)
-├── src-tauri/          # Tauri(Rust): 창, 파일 입출력·자동 업데이트 플러그인, 권한(capabilities/default.json)
+├── src-tauri/          # Tauri(Rust): 창, 파일 입출력·자동 업데이트 플러그인, GitHub 로그인·요청·노트 폴더(src/github.rs, PRD C-24), 권한(capabilities/default.json)
 ├── e2e/                # Playwright 시나리오
 └── src/
     ├── main.tsx, App.tsx        # 앱 시작, 탐색기 표시·테마 설정, Ctrl+E, 화면 확대·축소(Ctrl +/-/0, Ctrl+휠)
     ├── app/
     │   ├── Workspace.tsx        # 메뉴 내용, 화면(pane, 최대 2)별 탭 목록·활성 탭(항상 탭 1개 이상), 탐색기, 상태 표시줄
-    │   ├── MenuBar.tsx          # 메모장식 글자 메뉴 줄 (파일·편집·보기·도움말) (PRD C-15)
+    │   ├── MenuBar.tsx          # 메모장식 글자 메뉴 줄 (파일·편집·보기·GitHub·도움말) (PRD C-15)
     │   ├── ModeSwitch.tsx       # 메뉴 줄 오른쪽 `Preview` + `고급 모드 ▾`(Plain text·MindMap) 모드 전환 (PRD C-2)
     │   ├── ShortcutsDialog.tsx  # 도움말 > 단축키 보기 (F1, PRD C-19)
     │   ├── TabBar.tsx           # 파일 탭 (전환·닫기·순서 이동·분할, + 새 탭)
@@ -38,10 +38,12 @@
     │   ├── ViewErrorBoundary.tsx # Preview·MindMap 그리기 오류를 그 자리에서 보여 주기 (창 전체가 비지 않게)
     │   ├── localImages.ts       # md 옆 사진을 디스크에서 읽어 보여 주기 (PRD P-16)
     │   ├── ConflictDialog.tsx   # 양쪽에서 고친 줄을 나란히 보고 고르는 창 (PRD C-22)
+    │   ├── useGithub.ts, GithubDialog.tsx, githubText.ts # GitHub 메뉴·상태, 로그인 창, 오류 문구 (PRD C-24)
     │   ├── outsideChanges.ts    # 열린 파일이 밖에서 바뀌었는지 확인하는 때 (PRD C-21)
     │   ├── updater.ts           # 시작 후 또는 도움말 메뉴에서 새 버전 확인 → 업데이트 묻기 (PRD C-14, C-23)
     │   ├── platform.ts, theme.ts, dom.ts
     ├── core/                    # UI 없는 순수 로직 (단위 테스트 집중)
+    │   ├── github/              # 무엇을 받고 합치고 물을지 정하기(receive), tauriGithub(실제) / memoryGithub(브라우저 데모·시험) (PRD C-24)
     │   ├── merge/               # 줄 단위 3방향 합치기 (PRD C-22)
     │   ├── fs/                  # FileSystem 추상화: tauriFs(실제) / memoryFs(브라우저 데모), 드롭 처리, 밖에서 바뀐 파일 읽기(outside)
     │   ├── explorer/            # 항목 정렬·필터
@@ -60,11 +62,12 @@
 4. **Preview**: 평소에는 읽기 전용 렌더링이고, 제목 구역(가장 높은 단계 제목마다, 하위 제목 포함)을 클릭하면 그 구역을 Milkdown으로 편집합니다(콜아웃 안은 그 콜아웃만). 저장할 때 편집 전후를 블록 단위로 비교해 바뀐 블록만 반영하고, 나머지는 원문 그대로 둡니다.
 5. **MindMap**: `simple-mind-map`을 어댑터로 감쌉니다. 라이브러리 이벤트(이동·이름 변경·추가·삭제)는 `core/treeOps`로 원문을 바꾼 뒤 다시 파싱한 트리로 그립니다.
 6. **노드 스타일**: 노드 줄 끝의 `<!-- mm:{...} -->` 주석으로 파일에 저장합니다.
+7. **GitHub 노트**: 토큰이 필요한 일은 모두 Rust(`src-tauri/src/github.rs`)가 하고, 화면 쪽은 파일 목록(경로 → git id)과 글만 받습니다. 파일마다 마지막으로 양쪽이 같았던 git id(localStorage `markdownmap.github.base:<레포>`)를 기준으로 어느 쪽이 바뀌었는지 판단합니다. 디스크의 파일은 예상한 내용 그대로일 때만 바꾸고, 열린 탭은 밖에서 바뀐 파일(C-21, C-22)로 알아챕니다.
 
 ## 4. 실행 흐름
 
 ```
-App.tsx ─ Workspace ─ MenuBar (파일·편집·보기·도움말, 모드 전환)
+App.tsx ─ Workspace ─ MenuBar (파일·편집·보기·GitHub·도움말, 모드 전환)
             ├─ pane 1~2 ─ TabBar ─ 탭 = 열린 파일(문서 상태)
             ├─ Explorer (기본 숨김) ─ core/fs (Tauri 파일 시스템 또는 메모리 데모)
             └─ 활성 모드 뷰
