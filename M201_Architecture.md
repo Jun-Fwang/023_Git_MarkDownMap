@@ -39,7 +39,7 @@
     │   ├── localImages.ts       # md 옆 사진을 디스크에서 읽어 보여 주기 (PRD P-16)
     │   ├── ConflictDialog.tsx   # 양쪽에서 고친 줄을 나란히 보고 고르는 창 (PRD C-22)
     │   ├── outsideChanges.ts    # 열린 파일이 밖에서 바뀌었는지 확인하는 때 (PRD C-21)
-    │   ├── updater.ts           # 시작 후 GitHub Releases에서 새 버전 확인 → 업데이트 묻기 (PRD C-14)
+    │   ├── updater.ts           # 시작 후 또는 도움말 메뉴에서 새 버전 확인 → 업데이트 묻기 (PRD C-14, C-23)
     │   ├── platform.ts, theme.ts, dom.ts
     ├── core/                    # UI 없는 순수 로직 (단위 테스트 집중)
     │   ├── merge/               # 줄 단위 3방향 합치기 (PRD C-22)

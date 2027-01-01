@@ -26,7 +26,14 @@ import { MODES, modeLabel, type Mode } from './modes/modes';
 import { ModeSwitch } from './ModeSwitch';
 import type { TextEdit } from '../core/treeOps/treeOps';
 import { useOutsideChecks } from './outsideChanges';
-import { askUnsaved, askWithoutOutside, guardWindowClose, listenFileDrop, setWindowTitle } from './platform';
+import {
+  APP_VERSION,
+  askUnsaved,
+  askWithoutOutside,
+  guardWindowClose,
+  listenFileDrop,
+  setWindowTitle,
+} from './platform';
 import { checkForUpdate } from './updater';
 
 const IMAGE_DROP_HINT = '사진은 MindMap 모드에서 노드 위에 놓으면 들어갑니다';
@@ -300,19 +307,21 @@ export function Workspace({
     [flushModeEdits, hasUnsaved],
   );
 
+  const lookForUpdate = useCallback(
+    (manual: boolean) =>
+      checkForUpdate(() => {
+        flushModeEdits();
+        const names = docsRef.current.filter(hasUnsaved).map(docName);
+        return names.length ? names.join("', '") : null;
+      }, manual),
+    [flushModeEdits, hasUnsaved],
+  );
+
   // New version on GitHub Releases: ask a few seconds after start (desktop only).
   useEffect(() => {
-    const timer = window.setTimeout(
-      () =>
-        void checkForUpdate(() => {
-          flushModeEdits();
-          const names = docsRef.current.filter(hasUnsaved).map(docName);
-          return names.length ? names.join("', '") : null;
-        }),
-      3000,
-    );
+    const timer = window.setTimeout(() => void lookForUpdate(false), 3000);
     return () => window.clearTimeout(timer);
-  }, [flushModeEdits, hasUnsaved]);
+  }, [lookForUpdate]);
 
   /** Before a side shows something else: finish its edit and remember where it was being read. */
   const leave = (pane: Pane) => {
@@ -370,7 +379,7 @@ export function Workspace({
   };
 
   useEffect(() => {
-    setWindowTitle(fileName ? `${fileName}${dirty ? ' *' : ''} — MarkDownMap` : 'MarkDownMap');
+    setWindowTitle(fileName ? `${fileName}${dirty ? ' *' : ''}` : null);
   }, [fileName, dirty]);
 
   /** Opens a folder in the explorer, showing the explorer (it is hidden by default, PRD C-15). */
@@ -1165,7 +1174,11 @@ export function Workspace({
     },
     {
       label: '도움말',
-      items: [{ label: '단축키 보기', shortcut: 'F1', run: () => setShortcutsOpen(true) }],
+      items: [
+        { label: '단축키 보기', shortcut: 'F1', run: () => setShortcutsOpen(true) },
+        null,
+        { label: `업데이트 확인 (지금 ${APP_VERSION})`, run: () => void lookForUpdate(true) },
+      ],
     },
   ];
 

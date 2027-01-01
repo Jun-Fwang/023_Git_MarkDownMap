@@ -51,6 +51,19 @@ test('Ctrl+wheel over the mind map zooms the map, not the window', async ({ page
   expect(await zoom(page)).toBe('1');
 });
 
+test('the title bar shows the version, 도움말 > 업데이트 확인 answers', async ({ page }) => {
+  await openDemoFile(page, ['기획', 'PRD.md'], 'editor');
+  await expect(page).toHaveTitle(/^PRD\.md — MarkDownMap \d+\.\d+\.\d+$/);
+  let said = '';
+  page.on('dialog', (d) => {
+    said = d.message();
+    void d.accept();
+  });
+  await page.getByRole('menuitem', { name: '도움말' }).click();
+  await page.getByRole('menuitem', { name: /^업데이트 확인 \(지금 \d+\.\d+\.\d+\)/ }).click();
+  await expect.poll(() => said).toContain('데스크톱 앱에서만');
+});
+
 test('도움말 > 단축키 보기 and F1 show the shortcut list', async ({ page }) => {
   await openDemoFile(page, ['기획', 'PRD.md'], 'editor');
   await page.getByRole('menuitem', { name: '도움말' }).click();

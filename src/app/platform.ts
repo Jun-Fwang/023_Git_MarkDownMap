@@ -2,7 +2,10 @@ import { message } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { version } from '../../package.json';
 import { isDesktop } from '../core/fs';
+
+export const APP_VERSION = version;
 
 export type FileDropEvent =
   { type: 'enter' } | { type: 'leave' } | { type: 'drop'; paths: string[]; x: number; y: number };
@@ -61,7 +64,10 @@ export async function askWithoutOutside(fileName: string): Promise<boolean> {
   return result === labels.ok || result === 'Ok';
 }
 
-export function setWindowTitle(title: string) {
+/** Title bar: the open file, then the program and its version (PRD C-23). */
+export function setWindowTitle(fileLabel: string | null) {
+  const program = `MarkDownMap ${APP_VERSION}`;
+  const title = fileLabel ? `${fileLabel} — ${program}` : program;
   document.title = title;
   if (isDesktop) void getCurrentWindow().setTitle(title);
 }
