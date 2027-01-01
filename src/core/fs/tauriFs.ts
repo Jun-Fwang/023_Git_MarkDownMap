@@ -42,6 +42,12 @@ export const tauriFs: FileSystem = {
     return writeTextFile(path, content);
   },
 
+  async stamp(path) {
+    if (!(await exists(path))) return null;
+    const { mtime, size } = await stat(path);
+    return `${mtime?.getTime() ?? ''}:${size}`;
+  },
+
   exists(path) {
     return exists(path);
   },

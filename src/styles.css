@@ -2206,6 +2206,26 @@ kbd {
   font-size: 12px;
 }
 
+/* A file changed or deleted by another program (PRD C-21), over the bottom of its side. */
+.outside-bar {
+  position: absolute;
+  bottom: 0;
+  z-index: 25;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border-top: 2px solid var(--warn);
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.outside-bar > span {
+  flex: 1 1 240px;
+}
+
 .status-notice {
   color: var(--warn);
 }

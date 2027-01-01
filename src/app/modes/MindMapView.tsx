@@ -592,6 +592,13 @@ export function MindMapView({
       cardHandles.current.forEach((h) => h.flush());
       fullscreenHandle.current?.flush();
     },
+    busy: () =>
+      rename !== null ||
+      note !== null ||
+      linking !== null ||
+      palette !== null ||
+      [...cardHandles.current.values()].some((h) => h.busy()) ||
+      (fullscreenHandle.current?.busy() ?? false),
   }));
 
   // ----- geometry ---------------------------------------------------------------------

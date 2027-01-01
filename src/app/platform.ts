@@ -4,7 +4,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { isDesktop } from '../core/fs';
 
-export type FileDropEvent = { type: 'enter' } | { type: 'leave' } | { type: 'drop'; paths: string[]; x: number; y: number };
+export type FileDropEvent =
+  { type: 'enter' } | { type: 'leave' } | { type: 'drop'; paths: string[]; x: number; y: number };
 
 /**
  * Files/folders dragged in from Windows Explorer (desktop app only). Tauri adds
@@ -46,6 +47,23 @@ export async function askUnsaved(fileName: string): Promise<UnsavedChoice> {
   // Custom buttons report their label; some platforms report the default key instead.
   if (result === labels.yes || result === 'Yes') return 'save';
   if (result === labels.no || result === 'No') return 'discard';
+  return 'cancel';
+}
+
+export type OutsideChoice = 'mine' | 'theirs' | 'cancel';
+
+/**
+ * Asks before saving over a file that another program changed (PRD C-21).
+ * The browser demo only has a two-button confirm, so it offers mine / cancel.
+ */
+export async function askOverwrite(fileName: string): Promise<OutsideChoice> {
+  const changed = `'${fileName}' 파일이 밖에서 바뀌었습니다.`;
+  if (!isDesktop) return window.confirm(`${changed}\n내 내용으로 덮어쓸까요?`) ? 'mine' : 'cancel';
+  const text = `${changed}\n내 내용으로 저장하면 밖에서 바꾼 내용이 파일에서 사라집니다.`;
+  const labels = { yes: '내 내용으로 저장', no: '바깥 내용 불러오기', cancel: '취소' };
+  const result = await message(text, { title: 'MarkDownMap', kind: 'warning', buttons: labels });
+  if (result === labels.yes || result === 'Yes') return 'mine';
+  if (result === labels.no || result === 'No') return 'theirs';
   return 'cancel';
 }
 

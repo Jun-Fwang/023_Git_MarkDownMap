@@ -37,10 +37,11 @@
     │   ├── modes/               # EditorView / PreviewView(BlockEditor·BlockMenu·tableEditing·milkdownColor 글자 색·줄바꿈·PreviewFind 찾기/바꾸기) / MindMapView(NodeInput·labelSchema 노드 이름 편집·mapLayout 배치·위치 옮기기·mapFrames 테두리·mapLinks 관계선·mapImage PNG·nodeImages/imageDrop 사진·nodeMarks 마커), 테마·제스처
     │   ├── ViewErrorBoundary.tsx # Preview·MindMap 그리기 오류를 그 자리에서 보여 주기 (창 전체가 비지 않게)
     │   ├── localImages.ts       # md 옆 사진을 디스크에서 읽어 보여 주기 (PRD P-16)
+    │   ├── outsideChanges.ts    # 열린 파일이 밖에서 바뀌었는지 확인하는 때 (PRD C-21)
     │   ├── updater.ts           # 시작 후 GitHub Releases에서 새 버전 확인 → 업데이트 묻기 (PRD C-14)
     │   ├── platform.ts, theme.ts, dom.ts
     ├── core/                    # UI 없는 순수 로직 (단위 테스트 집중)
-    │   ├── fs/                  # FileSystem 추상화: tauriFs(실제) / memoryFs(브라우저 데모), 드롭 처리
+    │   ├── fs/                  # FileSystem 추상화: tauriFs(실제) / memoryFs(브라우저 데모), 드롭 처리, 밖에서 바뀐 파일 읽기(outside)
     │   ├── explorer/            # 항목 정렬·필터
     │   ├── markdown/            # 파싱, 렌더링, 블록 분할, 콜아웃, 표 셀·행·열 편집, 굵게 토글(bold), 노드 이름 ↔ 서식 글(labelRuns), `<br>` 줄바꿈(lineBreak), 글자 색 span(textColor), 편집기용 색 span·`<br>` 트리 변환(colorTree), 셀 서식 그대로 편집(richCell), 굵게·기울임이 굵게·기울임으로 읽히게 쓰기(attention), 셀 범위 복사 TSV·HTML(tableClipboard), Preview 찾기/바꾸기 원문 위치(findReplace), 사진 경로, HTML → 마크다운
     │   ├── outline/             # 마크다운 → OutlineTree, 접기, 탐색, 노드 스타일 주석

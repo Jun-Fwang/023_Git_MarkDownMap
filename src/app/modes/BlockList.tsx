@@ -55,6 +55,8 @@ import {
 export interface EditFlushHandle {
   /** Finishes an in-progress block edit synchronously (before save / file switch / close). */
   flush(): void;
+  /** Whether something is being edited here that the document's text does not have yet. */
+  busy(): boolean;
   /** Opens the view's find / replace bar (Preview, P-24). */
   openSearch?(): void;
 }
@@ -496,6 +498,16 @@ export function BlockList({ text, range, onEdit, handle, appendable = false, fol
   const cellDrag = useRef<{ from: number; a: CellPos; ranging: boolean } | null>(null);
   /** Ctrl+K was pressed in a cell: the next key picks a colour; the mini buttons are shown here (P-19). */
   const [colorPick, setColorPick] = useState<{ x: number; y: number } | null>(null);
+  /** The right-click menu, or the 🎨 button's. */
+  const [menu, setMenu] = useState<
+    | (BlockMenuState & {
+        range: [number, number];
+        target?: RenderedBlock;
+        /** The table and the rows / columns acted on: the cell clicked, or the selected range. */
+        table?: { from: number; to: number; rows: [number, number]; cols: [number, number] };
+      })
+    | null
+  >(null);
   const colorChord = useRef(false);
 
   /** The latest render's cell handlers; the cell's listeners stay the same functions. */
@@ -906,6 +918,7 @@ export function BlockList({ text, range, onEdit, handle, appendable = false, fol
       editorRef.current?.commit();
       setEditing(null);
     },
+    busy: () => editing !== null || cellEdit.current !== null || menu !== null,
   }));
 
   const apply = (edit: TextEdit | null) => {
@@ -1051,15 +1064,6 @@ export function BlockList({ text, range, onEdit, handle, appendable = false, fol
   };
 
   // Callouts: right-click menu and the 🎨 button (PRD P-14).
-  const [menu, setMenu] = useState<
-    | (BlockMenuState & {
-        range: [number, number];
-        target?: RenderedBlock;
-        /** The table and the rows / columns acted on: the cell clicked, or the selected range. */
-        table?: { from: number; to: number; rows: [number, number]; cols: [number, number] };
-      })
-    | null
-  >(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const openMenu = (x: number, y: number, selected: RenderedBlock[], target?: RenderedBlock) => {
     const group = selected.length > 1 ? selected : target ? [target] : [];

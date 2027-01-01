@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { baseName, fileSystem, isDesktop } from '../core/fs';
 import { classifyDropped } from '../core/fs/drop';
+import { readSettled, replaceEdit, type OnDisk } from '../core/fs/outside';
 import { splitLineEndings, withLineEndings, type LineEnding } from '../core/fs/lineEndings';
 import { Explorer } from './explorer/Explorer';
 import { ImageBaseContext } from './localImages';
@@ -22,7 +23,8 @@ import { PreviewView } from './modes/PreviewView';
 import { MODES, modeLabel, type Mode } from './modes/modes';
 import { ModeSwitch } from './ModeSwitch';
 import type { TextEdit } from '../core/treeOps/treeOps';
-import { askUnsaved, guardWindowClose, listenFileDrop, setWindowTitle } from './platform';
+import { useOutsideChecks } from './outsideChanges';
+import { askOverwrite, askUnsaved, guardWindowClose, listenFileDrop, setWindowTitle } from './platform';
 import { checkForUpdate } from './updater';
 
 const IMAGE_DROP_HINT = '사진은 MindMap 모드에서 노드 위에 놓으면 들어갑니다';
@@ -37,8 +39,11 @@ const IMAGE_DROP_HINT = '사진은 MindMap 모드에서 노드 위에 놓으면 
 type Doc = { id: number; path: string | null; untitled?: string } & (
   | { status: 'loading' }
   | { status: 'error'; message: string }
-  /** `text` and `savedText` have `\n` line endings; `eol` is the file's own, used when writing it. */
-  | { status: 'ok'; text: string; savedText: string; eol?: LineEnding; saveError?: string }
+  /**
+   * `text` and `savedText` have `\n` line endings; `eol` is the file's own, used when writing it.
+   * `outside`: what another program made of the file, until the user chooses (PRD C-21).
+   */
+  | { status: 'ok'; text: string; savedText: string; eol?: LineEnding; saveError?: string; outside?: OnDisk }
 );
 
 /** One side of the window (PRD C-11, C-12): its tabs, the one shown, and its mode. */
@@ -87,7 +92,8 @@ const forget = (key: string) => {
 const parentDir = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || null;
 
 const docName = (d: Doc) => (d.path ? baseName(d.path) : (d.untitled ?? UNTITLED));
-const isDirty = (d: Doc) => d.status === 'ok' && d.text !== d.savedText;
+/** A file deleted outside counts as unsaved: this tab has the only copy. */
+const isDirty = (d: Doc) => d.status === 'ok' && (d.text !== d.savedText || !!d.outside?.gone);
 const isMode = (raw: unknown): raw is Mode => MODES.some((m) => m.id === raw);
 const paneKey = (paneId: number, docId: number) => `${paneId}:${docId}`;
 
@@ -190,14 +196,19 @@ export function Workspace({
   const panesRef = useRef(panes);
   const focusRef = useRef(focusId);
   useEffect(() => {
-    docsRef.current = docs;
     panesRef.current = panes;
     focusRef.current = focusId;
   });
-  const updateDocs = (next: Doc[]) => {
+  // Every change of `docs` goes through here, so `docsRef` is never behind.
+  const updateDocs = useCallback((next: Doc[]) => {
     docsRef.current = next;
     setDocs(next);
-  };
+  }, []);
+  const patchDoc = useCallback(
+    (id: number, patch: Partial<Extract<Doc, { status: 'ok' }>>) =>
+      updateDocs(docsRef.current.map((d) => (d.id === id && d.status === 'ok' ? { ...d, ...patch } : d))),
+    [updateDocs],
+  );
   const updatePanes = (next: Pane[]) => {
     panesRef.current = next;
     setPanes(next);
@@ -258,7 +269,8 @@ export function Workspace({
 
   /** Whether a document differs from the file (the editor may be ahead of the reported text). */
   const hasUnsaved = useCallback(
-    (d: Doc) => d.status === 'ok' && (editors.current.get(d.id)?.getText() ?? d.text) !== d.savedText,
+    (d: Doc) =>
+      d.status === 'ok' && (!!d.outside?.gone || (editors.current.get(d.id)?.getText() ?? d.text) !== d.savedText),
     [],
   );
   /** The latest `saveDoc` (defined below), for the window-close guard registered once. */
@@ -475,6 +487,7 @@ export function Workspace({
     if (panesRef.current.some((p) => p.tabs.includes(docId))) return;
     updateDocs(docsRef.current.filter((d) => d.id !== docId));
     mindMapStates.current.delete(docId);
+    stamps.current.delete(docId);
     editorRefs.current.delete(docId);
     for (const key of [...anchors.current.keys()]) if (key.endsWith(`:${docId}`)) anchors.current.delete(key);
   };
@@ -627,49 +640,154 @@ export function Workspace({
   }, []);
 
   const onTextChange = useCallback(
-    (id: number, text: string) =>
-      setDocs((prev) => {
-        const next = prev.map((d) => (d.id === id && d.status === 'ok' ? { ...d, text, saveError: undefined } : d));
-        docsRef.current = next;
-        return next;
-      }),
-    [],
+    (id: number, text: string) => patchDoc(id, { text, saveError: undefined }),
+    [patchDoc],
   );
   /** An edit from a preview / mind map of document `id`. */
   const applyEditTo = useCallback((id: number, edit: TextEdit) => editors.current.get(id)?.applyEdit(edit), []);
 
   /** Writes a document to `target` (its own path, or a new one for Save As). */
-  const writeTo = useCallback(async (id: number, target: string, text: string) => {
-    try {
-      const d = docsRef.current.find((doc) => doc.id === id);
-      await fileSystem.writeTextFile(target, withLineEndings(text, (d?.status === 'ok' && d.eol) || '\n'));
-      setDocs((prev) =>
-        prev.map((d) => (d.id === id && d.status === 'ok' ? { ...d, path: target, savedText: text } : d)),
-      );
-      return true;
-    } catch (err) {
-      setDocs((prev) => prev.map((d) => (d.id === id && d.status === 'ok' ? { ...d, saveError: String(err) } : d)));
-      return false;
+  const writeTo = useCallback(
+    async (id: number, target: string, text: string) => {
+      try {
+        const d = docsRef.current.find((doc) => doc.id === id);
+        await fileSystem.writeTextFile(target, withLineEndings(text, (d?.status === 'ok' && d.eol) || '\n'));
+        patchDoc(id, { path: target, savedText: text, saveError: undefined, outside: undefined });
+        return true;
+      } catch (err) {
+        patchDoc(id, { saveError: String(err) });
+        return false;
+      } finally {
+        stamps.current.delete(id);
+      }
+    },
+    [patchDoc],
+  );
+
+  // ----- files changed by other programs (PRD C-21) -----
+  /** The file as it was when last read: path and stamp. */
+  const stamps = useRef(new Map<number, string>());
+  /** Saves going on, per document: the next one waits, and the file is not looked at. */
+  const saves = useRef(new Map<number, Promise<unknown>>());
+
+  /** Puts the text from outside in the editor, as one undo step. */
+  const takeOutside = useCallback(
+    (id: number, disk: OnDisk) => {
+      const editor = editors.current.get(id);
+      if (disk.gone || !editor) return;
+      const now = editor.getText();
+      if (now !== disk.text) editor.applyEdit(replaceEdit(now, disk.text));
+      editor.flushChange();
+      patchDoc(id, { savedText: disk.text, eol: disk.eol, outside: undefined, saveError: undefined });
+    },
+    [patchDoc],
+  );
+  /** Keeps the text here; the file as it is now is what it is compared with from here on. */
+  const keepMine = (id: number, disk: OnDisk) => {
+    if (!disk.gone) patchDoc(id, { savedText: disk.text, eol: disk.eol, outside: undefined });
+  };
+
+  const checkOutside = async (id: number) => {
+    const find = () => docsRef.current.find((d) => d.id === id);
+    const d = find();
+    if (d?.status !== 'ok' || !d.path || saves.current.has(id)) return;
+    const stamp = await fileSystem.stamp(d.path);
+    const seen = `${d.path}\n${stamp}`;
+    if (stamp !== null && !d.outside && stamps.current.get(id) === seen) return;
+    const disk = await readSettled(fileSystem, d.path, d.savedText);
+    // Saved, renamed or answered while the file was read: look again next time.
+    const now = find();
+    if (!disk || now?.status !== 'ok' || saves.current.has(id)) return;
+    if (now.path !== d.path || now.savedText !== d.savedText || now.outside !== d.outside) return;
+    if (stamp !== null) stamps.current.set(id, seen);
+    if (disk.gone) {
+      if (!now.outside?.gone) patchDoc(id, { outside: disk });
+      return;
     }
-  }, []);
+    if (disk.text === now.savedText) {
+      if (now.outside || now.eol !== disk.eol) patchDoc(id, { outside: undefined, eol: disk.eol });
+      return;
+    }
+    const text = editors.current.get(id)?.getText() ?? now.text;
+    if (text === disk.text) return keepMine(id, disk);
+    const busy = panesRef.current.some((p) => p.active === id && modeHandles.current.get(p.id)?.busy());
+    if (text !== now.savedText || busy) {
+      const shown = now.outside && !now.outside.gone ? now.outside.text : null;
+      if (shown !== disk.text) patchDoc(id, { outside: disk });
+      return;
+    }
+    takeOutside(id, disk);
+    setNotice(`'${docName(now)}' 파일이 밖에서 바뀌어 새 내용을 불러왔습니다 (Ctrl+Z: 되돌리기)`);
+  };
+  useOutsideChecks(async () => {
+    // A file that cannot be read now (locked, drive away) is looked at again next time.
+    for (const d of docsRef.current) await checkOutside(d.id).catch(() => {});
+  });
+
+  /** Saves over the document's own file, asking first if another program changed it. */
+  const writeBack = useCallback(
+    async (id: number, path: string): Promise<boolean> => {
+      const current = () => docsRef.current.find((d) => d.id === id);
+      let asked: string | null = null;
+      for (;;) {
+        const d = current();
+        if (d?.status !== 'ok') return false;
+        let disk: OnDisk | null;
+        try {
+          disk = await readSettled(fileSystem, path, asked ?? d.savedText);
+          if (!disk) throw new Error('다른 프로그램이 이 파일을 쓰고 있습니다. 잠시 뒤 다시 저장해 주세요');
+        } catch (err) {
+          patchDoc(id, { saveError: String(err) });
+          return false;
+        }
+        const text = editors.current.get(id)?.getText() ?? d.text;
+        if (disk.gone || disk.text === d.savedText || disk.text === text || disk.text === asked) {
+          if (!disk.gone) patchDoc(id, { eol: disk.eol });
+          return writeTo(id, path, text);
+        }
+        patchDoc(id, { outside: disk });
+        const choice = await askOverwrite(docName(d));
+        if (choice === 'cancel') return false;
+        if (choice === 'theirs') {
+          takeOutside(id, disk);
+          return true;
+        }
+        asked = disk.text; // read once more: it may have changed while the question was open
+      }
+    },
+    [patchDoc, takeOutside, writeTo],
+  );
 
   /**
    * Saves one document: to its own file, or to a picked path for Save As and untitled
    * documents. False when the pick was cancelled or the write failed.
    */
-  const saveDoc = useCallback(
-    async (d: Doc, pickPath = !d.path) => {
-      if (d.status !== 'ok') return false;
-      const text = editors.current.get(d.id)?.getText() ?? d.text;
-      if (!pickPath && d.path) return text === d.savedText || writeTo(d.id, d.path, text);
+  const saveNow = useCallback(
+    async (asked: Doc, pickPath = !asked.path) => {
+      const d = docsRef.current.find((doc) => doc.id === asked.id);
+      if (d?.status !== 'ok') return false;
+      if (!pickPath && d.path) return !hasUnsaved(d) || writeBack(d.id, d.path);
       let target = await fileSystem.pickSavePath(docName(d), d.path ? parentDir(d.path) : rootPath);
       if (!target) return false;
       if (!/\.(md|markdown)$/i.test(target)) target += '.md';
-      const ok = await writeTo(d.id, target, text);
+      const text = editors.current.get(d.id)?.getText() ?? d.text;
+      const ok = await (target === d.path ? writeBack(d.id, target) : writeTo(d.id, target, text));
       if (ok) setExplorerVersion((v) => v + 1);
       return ok;
     },
-    [rootPath, writeTo],
+    [rootPath, writeTo, writeBack, hasUnsaved],
+  );
+  /** One save of a document at a time; the next waits and then saves what is new. */
+  const saveDoc = useCallback(
+    (d: Doc, pickPath?: boolean): Promise<boolean> => {
+      const before = saves.current.get(d.id) ?? Promise.resolve();
+      const run = before.catch(() => {}).then(() => saveNow(d, pickPath));
+      saves.current.set(d.id, run);
+      return run.finally(() => {
+        if (saves.current.get(d.id) === run) saves.current.delete(d.id);
+      });
+    },
+    [saveNow],
   );
   useEffect(() => {
     saveDocRef.current = saveDoc;
@@ -1173,6 +1291,36 @@ export function Workspace({
               );
             })}
           </div>
+          {panes.map((pane, index) => {
+            const d = docById(pane.active);
+            if (d?.status !== 'ok' || !d.outside) return null;
+            const disk = d.outside;
+            return (
+              <div key={`outside:${pane.id}`} className="outside-bar" role="alert" style={paneBox(index)}>
+                <span>
+                  {disk.gone
+                    ? '이 파일이 밖에서 지워지거나 옮겨졌습니다. 내용은 이 탭에만 남아 있습니다.'
+                    : d.text === d.savedText
+                      ? '이 파일이 밖에서 바뀌었습니다. 편집을 끝내면 새 내용을 불러옵니다.'
+                      : '이 파일이 밖에서 바뀌었고, 여기에도 저장하지 않은 수정이 있습니다.'}
+                </span>
+                {disk.gone ? (
+                  <button className="secondary-btn" onClick={() => (flushModeEdits(), void saveDoc(d))}>
+                    다시 저장
+                  </button>
+                ) : (
+                  <>
+                    <button className="secondary-btn" onClick={() => (flushModeEdits(), keepMine(d.id, disk))}>
+                      내 내용 유지
+                    </button>
+                    <button className="secondary-btn" onClick={() => (flushModeEdits(), takeOutside(d.id, disk))}>
+                      바깥 내용 불러오기
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })}
           {splitZone && <div className="split-drop-zone" aria-hidden="true" />}
         </section>
       </div>

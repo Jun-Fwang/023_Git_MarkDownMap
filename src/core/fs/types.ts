@@ -20,6 +20,8 @@ export interface FileSystem {
   readDir(path: string): Promise<FsEntry[]>;
   readTextFile(path: string): Promise<string>;
   writeTextFile(path: string, content: string): Promise<void>;
+  /** Changes whenever the file is written (compare with an earlier one); null when it is not there. */
+  stamp(path: string): Promise<string | null>;
   /** True when a file or folder already exists at this path. */
   exists(path: string): Promise<boolean>;
   /** True for a folder, false for a file (throws if the path does not exist or is not allowed). */

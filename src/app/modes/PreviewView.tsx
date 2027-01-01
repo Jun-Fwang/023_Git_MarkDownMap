@@ -46,6 +46,7 @@ export function PreviewView({
   const [find, setFind] = useState<{ seed: string; opened: number } | null>(null);
   useImperativeHandle(handle, () => ({
     flush: () => listHandle.current?.flush(),
+    busy: () => listHandle.current?.busy() ?? false,
     openSearch: () => {
       // Matches are looked for in the rendered page: end a block edit first.
       const selected = window.getSelection()?.toString() ?? '';

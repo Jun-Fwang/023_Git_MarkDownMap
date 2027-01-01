@@ -49,6 +49,10 @@ export function createMemoryFs(rootName: string, tree: MemoryTree): FileSystem {
       if (typeof node !== 'string') throw new Error(`파일이 아닙니다: ${path}`);
       return node;
     },
+    async stamp(path) {
+      const node = lookup(path);
+      return typeof node === 'string' ? node : null;
+    },
     async exists(path) {
       return lookup(path) !== undefined;
     },
@@ -110,7 +114,8 @@ export const demoTree: MemoryTree = {
     },
   },
   '아이디어.md': '# 아이디어\n\n## 마인드맵\n### 노드 미리보기\n',
-  'image.png': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==',
+  'image.png':
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==',
   'notes.txt': '마크다운이 아닌 파일',
   '.git': { HEAD: 'ref: refs/heads/main' },
   '10장.md': '# 10장\n',
